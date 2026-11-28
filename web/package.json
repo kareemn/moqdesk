@@ -4,6 +4,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite",
+		"test": "node --experimental-transform-types --test",
 		"build": "tsc --noEmit && vite build",
 		"check": "tsc --noEmit"
 	},
