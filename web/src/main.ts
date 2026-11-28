@@ -1,8 +1,8 @@
 import * as Moq from "@moq/net";
 import { aad, Cipher } from "./e2e.ts";
 import { codeToHid } from "./hid.ts";
+import { layout, startPointerInput } from "./pointer.ts";
 import {
-	Button,
 	CURSOR_TRACK,
 	decodeCursor,
 	encodeInput,
@@ -87,22 +87,6 @@ function showForm() {
 		location.hash = fragment;
 		location.reload();
 	};
-}
-
-// Map client coordinates to remote pixels, accounting for object-fit: contain letterboxing.
-function layout() {
-	const r = canvas.getBoundingClientRect();
-	const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
-	const w = canvas.width * scale;
-	const h = canvas.height * scale;
-	return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, scale };
-}
-
-function toRemote(e: { clientX: number; clientY: number }) {
-	const l = layout();
-	const x = (e.clientX - l.left) / l.scale;
-	const y = (e.clientY - l.top) / l.scale;
-	return { x: Math.max(0, Math.min(canvas.width - 1, x)), y: Math.max(0, Math.min(canvas.height - 1, y)) };
 }
 
 function codecFromSps(annexb: Uint8Array): string | undefined {
@@ -203,7 +187,7 @@ async function playCursor(desk: Moq.Broadcast.Consumer, target: Target) {
 	let hot = { x: 0, y: 0 };
 	let pos = { x: 0, y: 0 };
 	const place = () => {
-		const l = layout();
+		const l = layout(canvas);
 		remoteCursor.style.left = `${l.left - stage.getBoundingClientRect().left + (pos.x - hot.x) * l.scale}px`;
 		remoteCursor.style.top = `${l.top - stage.getBoundingClientRect().top + (pos.y - hot.y) * l.scale}px`;
 		remoteCursor.style.width = `${remoteCursor.naturalWidth * l.scale}px`;
@@ -265,22 +249,7 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 
 	canvas.tabIndex = 0;
 	canvas.focus();
-	const buttons: Record<number, number> = { 0: Button.LEFT, 1: Button.MIDDLE, 2: Button.RIGHT, 3: Button.BACK, 4: Button.FORWARD };
-	canvas.addEventListener("pointermove", (e) => {
-		for (const ev of e.getCoalescedEvents?.().slice(-1) ?? [e]) send({ type: "PointerMove", ...toRemote(ev) });
-	});
-	canvas.addEventListener("pointerdown", (e) => {
-		e.preventDefault();
-		canvas.focus();
-		canvas.setPointerCapture(e.pointerId);
-		send({ type: "PointerMove", ...toRemote(e) });
-		if (e.button in buttons) send({ type: "Button", button: buttons[e.button], pressed: true });
-	});
-	canvas.addEventListener("pointerup", (e) => {
-		send({ type: "PointerMove", ...toRemote(e) });
-		if (e.button in buttons) send({ type: "Button", button: buttons[e.button], pressed: false });
-	});
-	canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+	const clearPointers = startPointerInput(canvas, send);
 
 	const scroll = { x: 0, y: 0 };
 	canvas.addEventListener(
@@ -337,6 +306,7 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 	canvas.addEventListener("keyup", key(false));
 	const releaseAll = () => {
 		held.clear();
+		clearPointers();
 		send({ type: "ReleaseAll" });
 	};
 	canvas.addEventListener("blur", releaseAll);
