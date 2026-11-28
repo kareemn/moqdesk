@@ -16,7 +16,7 @@ moqdesk-host  ── X11 capture (MIT-SHM) → H.264 (OpenH264) ──▶ MoQ br
 |---|---|---|
 | Transport | One TCP stream: a lost packet stalls everything behind it | QUIC: each GOP is its own stream, input and cursor are separate tracks |
 | Falling behind | Client drains every queued update | Viewer subscribes at the live edge and jumps to the newest GOP |
-| Encoding | Rectangles (Tight/ZRLE) | H.264 in screen-content mode, only encoded when the screen changes |
+| Encoding | Rectangles (Tight/ZRLE) | H.264 in screen-content mode, with small P-frames for unchanged frames |
 | Cursor | Often drawn into the framebuffer | Own high-priority track; the viewer sets it as the local OS cursor, so pointer motion has zero network latency |
 | Security | Optional, often plain text | TLS 1.3 always; direct mode pins a self-signed cert by fingerprint and checks an access token |
 | Fan-out | One connection per viewer at the host | Publish once through [`moq-relay`](https://crates.io/crates/moq-relay); the relay fans out |
@@ -31,15 +31,15 @@ cargo build --release
 
 # On the machine to share (X11):
 ./target/release/moqdesk-host
-#   Share this ticket with viewers:
-#     moqdesk-view moqdesk://192.168.1.20:4443/3f9c…#a1b2…
+#   Share the printed moqdesk:// ticket with viewers.
 
-# On the viewing machine:
-./target/release/moqdesk-view 'moqdesk://192.168.1.20:4443/3f9c…#a1b2…'
+# On the viewing machine, set TICKET to the full ticket printed by the host:
+./target/release/moqdesk-view "$TICKET"
 ```
 
-The ticket carries the address, a random access token (or `--token` / `MOQDESK_TOKEN`), and the SHA-256 fingerprint of the host's
-self-signed certificate. Override the advertised address with `--public-host`. Use `--view-only` on either side to disable input.
+The viewer takes the ticket as a positional argument. The ticket carries the address, a random access token (or
+`--token` / `MOQDESK_TOKEN`), and the SHA-256 fingerprint of the host's self-signed certificate. Override the advertised
+address with `--public-host`. Use `--view-only` on either side to disable input.
 
 ### Through a relay
 
@@ -54,8 +54,8 @@ end to end by default (see below); use relay auth (JWTs) as well for anything re
 
 ### In a browser
 
-The [browser viewer](web/) (WebTransport + WebCodecs, Chrome/Edge 97+, Firefox 114+, Safari 26.4+) is a static page; the
-hosted copy is at <https://kareemn.github.io/moqdesk/>. In relay mode the host prints a ready-to-open link:
+The [browser viewer](web/) is a static page that uses WebTransport and WebCodecs for H.264 decoding. The hosted copy is
+at <https://kareemn.github.io/moqdesk/>. In relay mode the host prints a ready-to-open link:
 
 ```sh
 moqdesk-host --relay https://cdn.moq.dev/anon --name office-7f3a
@@ -66,6 +66,15 @@ moqdesk-host --relay https://cdn.moq.dev/anon --name office-7f3a
 Everything after `#` stays in the browser, so neither the relay nor the page host sees the key. The page can also connect
 straight to a host: paste its `moqdesk://` ticket into the form (the ticket's certificate fingerprint is pinned with
 WebTransport `serverCertificateHashes`).
+
+For direct viewing on the same machine, run the host on the X11 desktop you want to share:
+
+```sh
+./target/release/moqdesk-host --listen 127.0.0.1:4443 --public-host 127.0.0.1
+```
+
+Paste the printed ticket into the browser viewer. Keep `127.0.0.1` in the ticket: Chrome can fail to connect to an
+IPv4-only listener when the ticket uses `localhost`.
 
 ### End-to-end encryption
 
@@ -89,7 +98,7 @@ moqdesk-view "$TICKET" --click 100,100 --type $'echo hi\n' --wait 1 --snapshot d
 |---|---|---|
 | `--listen` | `[::]:4443` | UDP address of the embedded MoQ server |
 | `--display` | `$DISPLAY` | X display to capture |
-| `--fps` | 30 | Frame-rate cap; unchanged frames are not encoded |
+| `--fps` | 30 | Frame-rate cap, including when the screen is unchanged |
 | `--bitrate` | 6000000 | Target bitrate (bps) |
 | `--gop` | 5 | Seconds between forced keyframes (new MoQ groups) |
 | `--relay` | | Publish through a relay instead of serving directly |
