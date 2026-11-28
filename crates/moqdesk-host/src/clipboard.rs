@@ -220,6 +220,10 @@ fn decode_text(bytes: &[u8], is_latin1: bool) -> String {
 	}
 }
 
+fn encode_latin1(text: &str) -> Vec<u8> {
+	text.chars().map(|c| u8::try_from(c as u32).unwrap_or(b'?')).collect()
+}
+
 fn handle_request(
 	conn: &RustConnection,
 	atoms: &Atoms,
@@ -244,12 +248,16 @@ fn handle_request(
 			conn.change_property32(PropMode::REPLACE, req.requestor, property, AtomEnum::ATOM, &supported)?;
 			property
 		}
+		Some(text) if req.target == atoms.string => {
+			let latin1 = encode_latin1(text);
+			conn.change_property8(PropMode::REPLACE, req.requestor, property, atoms.string, &latin1)?;
+			property
+		}
 		Some(text)
 			if req.target == atoms.utf8_string
 				|| req.target == atoms.text_plain_utf8
 				|| req.target == atoms.text_plain
-				|| req.target == atoms.text
-				|| req.target == atoms.string =>
+				|| req.target == atoms.text =>
 		{
 			let prop_type = if req.target == atoms.text {
 				atoms.utf8_string
@@ -309,5 +317,10 @@ mod tests {
 	fn decode_text_utf8_and_latin1() {
 		assert_eq!(decode_text("café 日本語".as_bytes(), false), "café 日本語");
 		assert_eq!(decode_text(&[b'c', b'a', b'f', 0xe9], true), "café");
+	}
+
+	#[test]
+	fn encode_latin1_replaces_non_latin1() {
+		assert_eq!(encode_latin1("café 日本"), vec![b'c', b'a', b'f', 0xe9, b' ', b'?', b'?']);
 	}
 }
