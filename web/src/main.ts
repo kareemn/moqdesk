@@ -49,6 +49,12 @@ function hexBytes(hex: string): Uint8Array {
 
 const CLIPBOARD_OPT_IN_KEY = "moqdesk_clipboard_opt_in";
 
+async function targetOptInKey(url: URL, name: string, fingerprintHex: string, key: string): Promise<string> {
+	const data = new TextEncoder().encode(JSON.stringify([url.href, name, fingerprintHex.toLowerCase(), key]));
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+	return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 function hasClipboardOptIn(optInKey: string): boolean {
 	if (!optInKey) return false;
 	try {
@@ -79,7 +85,7 @@ async function parseTarget(fragment: string): Promise<Target | undefined> {
 	const pin = fp ? hexBytes(fp) : undefined;
 	if (relay) {
 		const url = new URL(relay);
-		const optInKey = `${url.href}\0${name}`;
+		const optInKey = await targetOptInKey(url, name, fp ?? "", key ?? "");
 		// Never trust clipboard opt-in from the URL fragment; require an explicit local UI action.
 		const clipboard = hasClipboardOptIn(optInKey);
 		return { url, name, optInKey, cipher, fingerprint: pin, viewOnly, clipboard };
@@ -91,7 +97,7 @@ async function parseTarget(fragment: string): Promise<Target | undefined> {
 		if (!m) throw new Error("bad ticket");
 		const fingerprint = hexBytes(m[3]);
 		const url = new URL(`https://${m[1]}/${m[2]}`);
-		const optInKey = `${url.href}\0${name}`;
+		const optInKey = await targetOptInKey(url, name, m[3], key ?? "");
 		const clipboard = hasClipboardOptIn(optInKey);
 		return { url, name, optInKey, cipher, fingerprint, viewOnly, clipboard };
 	}
