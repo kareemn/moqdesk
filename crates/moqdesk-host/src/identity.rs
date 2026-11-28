@@ -24,7 +24,11 @@ pub fn default_dir(name: &str, host: &str) -> Result<PathBuf> {
 }
 
 fn identity_subdir(name: &str, host: &str) -> PathBuf {
-	PathBuf::from(component("desk", name)).join(component("host", host))
+	let host = host
+		.parse::<IpAddr>()
+		.map(|ip| ip.to_string())
+		.unwrap_or_else(|_| host.to_ascii_lowercase());
+	PathBuf::from(component("desk", name)).join(component("host", &host))
 }
 
 fn component(kind: &str, value: &str) -> String {
@@ -185,6 +189,18 @@ mod tests {
 		assert_ne!(path, identity_subdir("team/desk", "::1"));
 		assert_ne!(path, identity_subdir("other/desk", "127.0.0.1"));
 		assert_eq!(identity_subdir("..", "::1"), Path::new("desk-../host-%3A%3A1"));
+	}
+
+	#[test]
+	fn equivalent_host_spellings_share_an_identity_path() {
+		assert_eq!(
+			identity_subdir("desk", "Desk.Example"),
+			identity_subdir("desk", "desk.example")
+		);
+		assert_eq!(
+			identity_subdir("desk", "0:0:0:0:0:0:0:1"),
+			identity_subdir("desk", "::1")
+		);
 	}
 
 	#[test]
