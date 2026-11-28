@@ -417,6 +417,7 @@ function setupClipboard(
 	let subscribed = false;
 	let initialized = false;
 	let lastSynced: string | undefined;
+	let latestRemote: string | undefined;
 	let pendingWrite: string | undefined;
 	let busy = false;
 
@@ -456,7 +457,8 @@ function setupClipboard(
 	};
 
 	const onRemoteText = (text: string) => {
-		if (!enabled || text === lastSynced) return;
+		latestRemote = text || undefined;
+		if (!enabled || !text || text === lastSynced) return;
 		pendingWrite = text;
 		void flushPendingWrite();
 	};
@@ -505,7 +507,12 @@ function setupClipboard(
 		if (enabled) {
 			initialized = false;
 			ensureSubscribed();
-			void syncLocal(true);
+			if (latestRemote !== undefined && latestRemote !== lastSynced) {
+				pendingWrite = latestRemote;
+				void flushPendingWrite();
+			} else {
+				void syncLocal(true);
+			}
 		} else {
 			pendingWrite = undefined;
 		}
