@@ -1,10 +1,12 @@
 //! MoQ session: subscribes to the host's video and cursor tracks and publishes input.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use moqdesk_proto::{CURSOR_TRACK, CursorUpdate, INPUT_TRACK, InputEvent, VIDEO_TRACK, VIEWER_PREFIX};
+use moqdesk_proto::{
+	CLIPBOARD_TRACK, CURSOR_TRACK, ClipboardUpdate, CursorUpdate, INPUT_TRACK, InputEvent, VIDEO_TRACK, VIEWER_PREFIX,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::decode::Packet;
@@ -16,10 +18,13 @@ pub struct Target {
 	pub insecure: bool,
 	/// End-to-end key shared by the host (relay mode).
 	pub key: Option<moqdesk_proto::e2e::Cipher>,
+	/// Subscribe to the host's clipboard track when enabled.
+	pub clipboard: bool,
 }
 
 pub enum Update {
 	Cursor(CursorUpdate),
+	Clipboard(String),
 	Status(String),
 }
 
@@ -58,6 +63,7 @@ pub async fn run(
 		.init(Default::default())?
 		.with_publisher(&local)
 		.with_subscriber(remote.clone());
+	let updates = Arc::new(updates);
 	updates(Update::Status(format!(
 		"connecting to {}",
 		target.url.host_str().unwrap_or_default()
@@ -80,10 +86,23 @@ pub async fn run(
 			}
 			updates(Update::Status("connected".into()));
 			let desk = consumer.request_broadcast(target.name.as_str()).await?;
+			let clipboard_task = target.clipboard.then(|| {
+				let desk = desk.clone();
+				let updates = updates.clone();
+				let seal = seal(CLIPBOARD_TRACK);
+				tokio::spawn(async move {
+					if let Err(err) = clipboard(&desk, &*updates, seal).await {
+						tracing::debug!(%err, "clipboard track ended");
+					}
+				})
+			});
 			let res = tokio::select! {
 				res = video(&desk, &packets, seal(VIDEO_TRACK)) => res,
-				res = cursor(&desk, &updates, seal(CURSOR_TRACK)) => res,
+				res = cursor(&desk, &*updates, seal(CURSOR_TRACK)) => res,
 			};
+			if let Some(task) = clipboard_task {
+				task.abort();
+			}
 			tracing::info!(?res, "desktop went away");
 			updates(Update::Status("waiting for host".into()));
 		}
@@ -223,4 +242,40 @@ async fn cursor(
 			}
 		}
 	}
+}
+
+async fn clipboard(
+	desk: &moq_net::broadcast::Consumer,
+	updates: &impl Fn(Update),
+	seal: Option<moqdesk_proto::e2e::Sealer>,
+) -> Result<()> {
+	let mut sub = desk.track(CLIPBOARD_TRACK)?.subscribe(None).await?;
+	let mut latest_group = None::<u64>;
+	let mut last_seq = 0u64;
+	while let Some(mut group) = sub.recv_group().await? {
+		if latest_group.is_some_and(|cur| group.sequence <= cur) {
+			continue;
+		}
+		latest_group = Some(group.sequence);
+		while let Ok(Some(frame)) = group.read_frame().await {
+			let payload = match &seal {
+				Some(seal) => match seal.open(&frame.payload) {
+					Ok(plain) => plain,
+					Err(_) => continue,
+				},
+				None => frame.payload.to_vec(),
+			};
+			match ClipboardUpdate::decode(&payload) {
+				Ok(update) if update.seq > last_seq => {
+					last_seq = update.seq;
+					if !update.text.is_empty() {
+						updates(Update::Clipboard(update.text));
+					}
+				}
+				Ok(_) => tracing::warn!("replayed or out-of-order clipboard update"),
+				Err(err) => tracing::warn!(%err, "bad clipboard message"),
+			}
+		}
+	}
+	Ok(())
 }

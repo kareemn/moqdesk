@@ -92,6 +92,7 @@ moqdesk-view "$TICKET" --click 100,100 --type $'echo hi\n' --wait 1 --snapshot d
 | `--fps` | 30 | Frame-rate cap; unchanged frames are not encoded |
 | `--bitrate` | 6000000 | Target bitrate (bps) |
 | `--gop` | 5 | Seconds between forced keyframes (new MoQ groups) |
+| `--clipboard` | off | Opt-in bidirectional UTF-8 clipboard sync (pass `--clipboard` on `moqdesk-view` or toggle Clipboard in the browser) |
 | `--relay` | | Publish through a relay instead of serving directly |
 
 ## Protocol
@@ -111,4 +112,4 @@ cd web && npm ci && npm run dev   # browser viewer at http://localhost:5173/#rel
 ## Roadmap
 
 - Wayland (PipeWire portal) and macOS/Windows hosts
-- Hardware encoding (VA-API/NVENC), damage-based encoding, clipboard and audio tracks
+- Hardware encoding (VA-API/NVENC), damage-based encoding, and audio tracks

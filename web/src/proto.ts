@@ -2,8 +2,10 @@
 
 export const VIDEO_TRACK = "video";
 export const CURSOR_TRACK = "cursor";
+export const CLIPBOARD_TRACK = "clipboard";
 export const INPUT_TRACK = "input";
 export const VIEWER_PREFIX = "viewer";
+export const MAX_CLIPBOARD_BYTES = 1024 * 1024;
 
 export const Button = { LEFT: 1, MIDDLE: 2, RIGHT: 3, BACK: 8, FORWARD: 9 } as const;
 
@@ -13,7 +15,16 @@ export type InputEvent =
 	| { type: "Scroll"; dx: number; dy: number }
 	| { type: "Key"; hid: number; pressed: boolean }
 	| { type: "ReleaseAll" }
-	| { type: "RequestKeyframe" };
+	| { type: "RequestKeyframe" }
+	| { type: "Clipboard"; text: string };
+
+export interface ClipboardUpdate {
+	seq: number;
+	text: string;
+}
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 export type CursorUpdate =
 	| { type: "Shape"; x: number; y: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array }
@@ -33,6 +44,12 @@ class Writer {
 	}
 	u8(v: number) {
 		this.bytes.push(v & 0xff);
+	}
+	str(s: string) {
+		const b = utf8Encoder.encode(s);
+		if (b.length > MAX_CLIPBOARD_BYTES) throw new Error("clipboard payload too large");
+		this.varint(b.length);
+		for (let i = 0; i < b.length; i++) this.bytes.push(b[i]);
 	}
 }
 
@@ -68,6 +85,10 @@ export function encodeInput(ev: InputEvent): Uint8Array {
 		case "RequestKeyframe":
 			w.varint(5);
 			break;
+		case "Clipboard":
+			w.varint(6);
+			w.str(ev.text);
+			break;
 	}
 	return new Uint8Array(w.bytes);
 }
@@ -77,7 +98,7 @@ class Reader {
 	constructor(private buf: Uint8Array) {}
 	varint(): number {
 		let v = 0;
-		for (let shift = 0; shift < 35; shift += 7) {
+		for (let shift = 0; shift < 56; shift += 7) {
 			if (this.pos >= this.buf.length) throw new Error("truncated");
 			const b = this.buf[this.pos++];
 			v += (b & 0x7f) * 2 ** shift;
@@ -95,6 +116,18 @@ class Reader {
 		this.pos += n;
 		return out;
 	}
+	str(): string {
+		const len = this.varint();
+		if (len > MAX_CLIPBOARD_BYTES) throw new Error("clipboard payload too large");
+		return utf8Decoder.decode(this.bytes(len));
+	}
+}
+
+export function decodeClipboard(buf: Uint8Array): ClipboardUpdate {
+	const r = new Reader(buf);
+	const seq = r.varint();
+	const text = r.str();
+	return { seq, text };
 }
 
 export function decodeCursor(buf: Uint8Array): CursorUpdate {

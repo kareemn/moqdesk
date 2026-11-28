@@ -26,3 +26,4 @@ url.workspace = true
 png = "0.17"
 softbuffer = "0.4.8"
 winit = "0.30.13"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }

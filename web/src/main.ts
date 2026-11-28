@@ -3,11 +3,14 @@ import { aad, Cipher } from "./e2e.ts";
 import { codeToHid } from "./hid.ts";
 import {
 	Button,
+	CLIPBOARD_TRACK,
 	CURSOR_TRACK,
+	decodeClipboard,
 	decodeCursor,
 	encodeInput,
 	INPUT_TRACK,
 	type InputEvent,
+	MAX_CLIPBOARD_BYTES,
 	splitHangFrame,
 	VIDEO_TRACK,
 	VIEWER_PREFIX,
@@ -16,15 +19,18 @@ import {
 interface Target {
 	url: URL;
 	name: string;
+	optInKey: string;
 	cipher?: Cipher;
 	fingerprint?: Uint8Array;
 	viewOnly: boolean;
+	clipboard: boolean;
 }
 
 const canvas = document.getElementById("screen") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d", { alpha: false })!;
 const statusEl = document.getElementById("status")!;
 const statsEl = document.getElementById("stats")!;
+const clipboardBtn = document.getElementById("clipboard-toggle") as HTMLButtonElement;
 const form = document.getElementById("connect") as HTMLFormElement;
 const stage = document.getElementById("stage")!;
 const remoteCursor = document.createElement("img");
@@ -41,6 +47,32 @@ function hexBytes(hex: string): Uint8Array {
 	return Uint8Array.from(hex.match(/../g)!.map((h) => parseInt(h, 16)));
 }
 
+const CLIPBOARD_OPT_IN_KEY = "moqdesk_clipboard_opt_in";
+
+async function targetOptInKey(url: URL, name: string, fingerprintHex: string, key: string): Promise<string> {
+	const data = new TextEncoder().encode(JSON.stringify([url.href, name, fingerprintHex.toLowerCase(), key]));
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+	return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hasClipboardOptIn(optInKey: string): boolean {
+	if (!optInKey) return false;
+	try {
+		return sessionStorage.getItem(CLIPBOARD_OPT_IN_KEY) === optInKey;
+	} catch {
+		return false;
+	}
+}
+
+function setClipboardOptIn(optInKey: string, enabled: boolean) {
+	try {
+		if (enabled && optInKey) sessionStorage.setItem(CLIPBOARD_OPT_IN_KEY, optInKey);
+		else sessionStorage.removeItem(CLIPBOARD_OPT_IN_KEY);
+	} catch {
+		// Ignore storage restrictions; the header toggle remains available after connect.
+	}
+}
+
 async function parseTarget(fragment: string): Promise<Target | undefined> {
 	const p = new URLSearchParams(fragment.replace(/^#/, ""));
 	const viewOnly = p.get("view") === "1";
@@ -51,14 +83,23 @@ async function parseTarget(fragment: string): Promise<Target | undefined> {
 	// Optional certificate pin for relays with self-signed certificates (e.g. local testing).
 	const fp = p.get("fp");
 	const pin = fp ? hexBytes(fp) : undefined;
-	if (relay) return { url: new URL(relay), name, cipher, fingerprint: pin, viewOnly };
+	if (relay) {
+		const url = new URL(relay);
+		const optInKey = await targetOptInKey(url, name, fp ?? "", key ?? "");
+		// Never trust clipboard opt-in from the URL fragment; require an explicit local UI action.
+		const clipboard = hasClipboardOptIn(optInKey);
+		return { url, name, optInKey, cipher, fingerprint: pin, viewOnly, clipboard };
+	}
 	// Direct: the host's ticket moqdesk://HOST:PORT/TOKEN#FINGERPRINT.
 	const ticket = p.get("ticket");
 	if (ticket) {
 		const m = /^moqdesk:\/\/([^/]+)\/([^#]+)#([0-9a-fA-F]{64})$/.exec(ticket.trim());
 		if (!m) throw new Error("bad ticket");
 		const fingerprint = hexBytes(m[3]);
-		return { url: new URL(`https://${m[1]}/${m[2]}`), name, cipher, fingerprint, viewOnly };
+		const url = new URL(`https://${m[1]}/${m[2]}`);
+		const optInKey = await targetOptInKey(url, name, m[3], key ?? "");
+		const clipboard = hasClipboardOptIn(optInKey);
+		return { url, name, optInKey, cipher, fingerprint, viewOnly, clipboard };
 	}
 	return undefined;
 }
@@ -66,7 +107,7 @@ async function parseTarget(fragment: string): Promise<Target | undefined> {
 function showForm() {
 	form.hidden = false;
 	setStatus("not connected");
-	form.onsubmit = (e) => {
+	form.onsubmit = async (e) => {
 		e.preventDefault();
 		const data = new FormData(form);
 		// Accept the shell-quoted ticket exactly as moqdesk-host prints it.
@@ -84,6 +125,8 @@ function showForm() {
 		if (link.startsWith("moqdesk://")) fragment = fields(["name", "key"], new URLSearchParams({ ticket: link }));
 		else if (link.includes("#")) fragment = link.slice(link.indexOf("#") + 1);
 		else fragment = fields(["relay", "name", "key"]);
+		const parsed = await parseTarget(fragment).catch(() => undefined);
+		setClipboardOptIn(parsed?.optInKey ?? "", data.get("clipboard") === "1");
 		location.hash = fragment;
 		location.reload();
 	};
@@ -343,6 +386,185 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 	window.addEventListener("blur", releaseAll);
 	window.addEventListener("pagehide", releaseAll);
 	send({ type: "RequestKeyframe" });
+	return send;
+}
+
+const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+
+async function playClipboard(desk: Moq.Broadcast.Consumer, target: Target, onText: (text: string) => void) {
+	const sub = desk.track(CLIPBOARD_TRACK).subscribe({ priority: 3 });
+	const trackAad = aad(target.name, CLIPBOARD_TRACK);
+	let latest = -1;
+	let lastSeq = 0;
+	for (;;) {
+		const group = await sub.recvGroup();
+		if (!group) return;
+		if (group.sequence <= latest) {
+			group.close();
+			continue;
+		}
+		latest = group.sequence;
+		for (;;) {
+			const frame = await group.readFrame().catch(() => undefined);
+			if (!frame) break;
+			let payload = frame.payload;
+			if (target.cipher) {
+				payload = await target.cipher.open(trackAad, payload).catch(() => new Uint8Array());
+				if (!payload.length) continue;
+			}
+			try {
+				const update = decodeClipboard(payload);
+				if (update.seq <= lastSeq) continue;
+				lastSeq = update.seq;
+				onText(update.text);
+			} catch (err) {
+				console.warn("bad clipboard message", err);
+			}
+		}
+		group.close();
+	}
+}
+
+function setupClipboard(
+	desk: Moq.Broadcast.Consumer,
+	target: Target,
+	sendInput?: (ev: InputEvent) => void,
+) {
+	const available = typeof navigator !== "undefined" && Boolean(navigator.clipboard);
+	let enabled = target.clipboard && available;
+	let subscribed = false;
+	let initialized = false;
+	let lastSynced: string | undefined;
+	let latestRemote: string | undefined;
+	let pendingWrite: string | undefined;
+	let busy = false;
+
+	clipboardBtn.hidden = false;
+	const renderButton = () => {
+		if (!available) {
+			clipboardBtn.disabled = true;
+			clipboardBtn.textContent = "Clipboard: Unavailable";
+			clipboardBtn.title = "Async Clipboard API requires HTTPS or localhost";
+			clipboardBtn.classList.remove("on");
+			return;
+		}
+		clipboardBtn.textContent = enabled ? "Clipboard: On" : "Clipboard: Off";
+		clipboardBtn.classList.toggle("on", enabled);
+	};
+
+	const flushPendingWrite = async (): Promise<boolean> => {
+		if (!enabled || pendingWrite === undefined || busy) return false;
+		busy = true;
+		try {
+			while (enabled && pendingWrite !== undefined) {
+				const text = pendingWrite;
+				pendingWrite = undefined;
+				try {
+					await navigator.clipboard.writeText(text);
+					lastSynced = text;
+					initialized = true;
+				} catch {
+					pendingWrite = text;
+					return false;
+				}
+			}
+			return true;
+		} finally {
+			busy = false;
+		}
+	};
+
+	const onRemoteText = (text: string) => {
+		latestRemote = text || undefined;
+		if (!text) {
+			pendingWrite = undefined;
+			return;
+		}
+		if (!enabled || text === lastSynced) return;
+		pendingWrite = text;
+		void flushPendingWrite();
+	};
+
+	const ensureSubscribed = () => {
+		if (!enabled || subscribed) return;
+		subscribed = true;
+		void playClipboard(desk, target, onRemoteText).catch((err) => {
+			console.debug("clipboard track ended", err);
+		});
+	};
+
+	const syncLocal = async (baselineOnly = false) => {
+		if (!enabled || busy || !document.hasFocus()) return;
+		if (pendingWrite !== undefined) {
+			await flushPendingWrite();
+			return;
+		}
+		if (!sendInput) return;
+		busy = true;
+		try {
+			const text = await navigator.clipboard.readText();
+			if (!enabled || pendingWrite !== undefined) return;
+			if (!initialized || baselineOnly) {
+				initialized = true;
+				lastSynced = text;
+				return;
+			}
+			// readText() returns "" for non-text clipboard items (e.g. images); don't erase the host clipboard.
+			if (text && text !== lastSynced && utf8Bytes(text) <= MAX_CLIPBOARD_BYTES) {
+				lastSynced = text;
+				sendInput({ type: "Clipboard", text });
+			}
+		} catch {
+			// Permission denied or unfocused; will retry on next user gesture / focus.
+		} finally {
+			busy = false;
+			if (enabled && pendingWrite !== undefined) void flushPendingWrite();
+		}
+	};
+
+	clipboardBtn.onclick = () => {
+		if (!available) return;
+		enabled = !enabled;
+		setClipboardOptIn(target.optInKey, enabled);
+		renderButton();
+		if (enabled) {
+			initialized = false;
+			ensureSubscribed();
+			if (latestRemote !== undefined && latestRemote !== lastSynced) {
+				pendingWrite = latestRemote;
+				void flushPendingWrite();
+			} else {
+				void syncLocal(true);
+			}
+		} else {
+			pendingWrite = undefined;
+		}
+		canvas.focus();
+	};
+
+	const onGesture = () => {
+		if (!enabled) return;
+		void syncLocal();
+	};
+	window.addEventListener("focus", onGesture);
+	canvas.addEventListener("pointerdown", onGesture);
+	const timer = window.setInterval(() => {
+		if (enabled && document.hasFocus()) void syncLocal();
+	}, 500);
+
+	renderButton();
+	if (enabled) {
+		ensureSubscribed();
+		void syncLocal(true);
+	}
+
+	return () => {
+		enabled = false;
+		window.clearInterval(timer);
+		window.removeEventListener("focus", onGesture);
+		canvas.removeEventListener("pointerdown", onGesture);
+		clipboardBtn.onclick = null;
+	};
 }
 
 async function waitForBroadcast(requesting: Moq.Origin.Requesting): Promise<Moq.Broadcast.Consumer> {
@@ -369,18 +591,24 @@ async function run(target: Target) {
 	});
 	setStatus(`waiting for desktop "${target.name}"…`);
 
+	let sendInput: ((ev: InputEvent) => void) | undefined;
 	if (!target.viewOnly) {
 		const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 		const viewer = publish.createBroadcast(Moq.Path.from(VIEWER_PREFIX, target.name, id));
 		const input = viewer.createTrack(INPUT_TRACK, { priority: 255 });
 		viewer.announce();
-		startInput(input, target, id);
+		sendInput = startInput(input, target, id);
 	} else {
 		canvas.classList.add("view-only");
 	}
 
 	const desk = await waitForBroadcast(subscribe.request(Moq.Path.from(target.name)));
-	await Promise.race([playVideo(desk, target), playCursor(desk, target), connection.closed]);
+	const stopClipboard = setupClipboard(desk, target, sendInput);
+	try {
+		await Promise.race([playVideo(desk, target), playCursor(desk, target), connection.closed]);
+	} finally {
+		stopClipboard();
+	}
 	throw new Error("disconnected");
 }
 

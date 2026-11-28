@@ -10,6 +10,7 @@
 		<header>
 			<strong>moqdesk</strong>
 			<span id="status">idle</span>
+			<button id="clipboard-toggle" type="button" hidden>Clipboard: Off</button>
 			<span id="stats"></span>
 		</header>
 		<main id="stage">
@@ -24,6 +25,7 @@
 				<label>Relay URL <input name="relay" placeholder="https://cdn.moq.dev/anon" /></label>
 				<label>Desktop name <input name="name" value="desk" /></label>
 				<label>Key <input name="key" placeholder="end-to-end key (optional)" /></label>
+				<label class="checkbox"><input type="checkbox" name="clipboard" value="1" /> Sync clipboard (UTF-8)</label>
 				<button type="submit">Connect</button>
 			</form>
 		</main>
