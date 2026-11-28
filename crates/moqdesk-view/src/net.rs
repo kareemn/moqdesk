@@ -250,12 +250,13 @@ async fn clipboard(
 	seal: Option<moqdesk_proto::e2e::Sealer>,
 ) -> Result<()> {
 	let mut sub = desk.track(CLIPBOARD_TRACK)?.subscribe(None).await?;
-	let mut latest = None::<u64>;
+	let mut latest_group = None::<u64>;
+	let mut last_seq = 0u64;
 	while let Some(mut group) = sub.recv_group().await? {
-		if latest.is_some_and(|cur| group.sequence <= cur) {
+		if latest_group.is_some_and(|cur| group.sequence <= cur) {
 			continue;
 		}
-		latest = Some(group.sequence);
+		latest_group = Some(group.sequence);
 		while let Ok(Some(frame)) = group.read_frame().await {
 			let payload = match &seal {
 				Some(seal) => match seal.open(&frame.payload) {
@@ -265,7 +266,13 @@ async fn clipboard(
 				None => frame.payload.to_vec(),
 			};
 			match ClipboardUpdate::decode(&payload) {
-				Ok(update) => updates(Update::Clipboard(update.text)),
+				Ok(update) if update.seq > last_seq => {
+					last_seq = update.seq;
+					if !update.text.is_empty() {
+						updates(Update::Clipboard(update.text));
+					}
+				}
+				Ok(_) => tracing::warn!("replayed or out-of-order clipboard update"),
 				Err(err) => tracing::warn!(%err, "bad clipboard message"),
 			}
 		}

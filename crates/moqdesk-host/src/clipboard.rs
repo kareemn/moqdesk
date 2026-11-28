@@ -91,6 +91,7 @@ pub fn run(
 
 	let mut owned_text: Option<String> = None;
 	let mut last_published: Option<String> = None;
+	let mut seq = 0u64;
 	let mut pending_fallback = false;
 	let mut incr_buf: Option<(Vec<u8>, bool)> = None;
 
@@ -119,7 +120,7 @@ pub fn run(
 				owned_text = Some(text.clone());
 				conn.set_selection_owner(window, atoms.clipboard, x11rb::CURRENT_TIME)?;
 				conn.flush()?;
-				publish(&mut track, &clock, seal.as_ref(), &mut last_published, text)?;
+				publish(&mut track, &clock, seal.as_ref(), &mut seq, &mut last_published, text)?;
 			}
 		}
 
@@ -168,7 +169,7 @@ pub fn run(
 							incr_buf = Some((Vec::new(), ev.target == atoms.string));
 						} else if reply.format == 8 && reply.value.len() <= MAX_CLIPBOARD_BYTES {
 							let text = decode_text(&reply.value, reply.type_ == atoms.string);
-							publish(&mut track, &clock, seal.as_ref(), &mut last_published, text)?;
+							publish(&mut track, &clock, seal.as_ref(), &mut seq, &mut last_published, text)?;
 						}
 					}
 				}
@@ -188,7 +189,7 @@ pub fn run(
 							.reply()?;
 						if reply.value.is_empty() {
 							let text = decode_text(&buf, is_latin1);
-							publish(&mut track, &clock, seal.as_ref(), &mut last_published, text)?;
+							publish(&mut track, &clock, seal.as_ref(), &mut seq, &mut last_published, text)?;
 						} else if reply.format == 8 && buf.len() + reply.value.len() <= MAX_CLIPBOARD_BYTES {
 							buf.extend_from_slice(&reply.value);
 							incr_buf = Some((buf, is_latin1));
@@ -278,18 +279,24 @@ fn publish(
 	track: &mut moq_net::track::Producer,
 	clock: &Clock,
 	seal: Option<&moqdesk_proto::e2e::Sealer>,
+	seq: &mut u64,
 	last_published: &mut Option<String>,
 	text: String,
 ) -> Result<()> {
 	if text.len() > MAX_CLIPBOARD_BYTES || last_published.as_deref() == Some(text.as_str()) {
 		return Ok(());
 	}
-	let payload = ClipboardUpdate { text: text.clone() }.encode();
+	*seq += 1;
+	let payload = ClipboardUpdate {
+		seq: *seq,
+		text: text.clone(),
+	}
+	.encode();
 	let payload = seal.map_or(payload.clone(), |s| s.seal(&payload));
 	let mut group = track.append_group()?;
 	group.write_frame(clock.now(), payload)?;
 	group.finish()?;
-	tracing::debug!(bytes = text.len(), "published clipboard");
+	tracing::debug!(seq = *seq, bytes = text.len(), "published clipboard");
 	*last_published = Some(text);
 	Ok(())
 }

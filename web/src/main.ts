@@ -361,6 +361,7 @@ async function playClipboard(desk: Moq.Broadcast.Consumer, target: Target, onTex
 	const sub = desk.track(CLIPBOARD_TRACK).subscribe({ priority: 3 });
 	const trackAad = aad(target.name, CLIPBOARD_TRACK);
 	let latest = -1;
+	let lastSeq = 0;
 	for (;;) {
 		const group = await sub.recvGroup();
 		if (!group) return;
@@ -378,8 +379,10 @@ async function playClipboard(desk: Moq.Broadcast.Consumer, target: Target, onTex
 				if (!payload.length) continue;
 			}
 			try {
-				const { text } = decodeClipboard(payload);
-				onText(text);
+				const update = decodeClipboard(payload);
+				if (update.seq <= lastSeq) continue;
+				lastSeq = update.seq;
+				onText(update.text);
 			} catch (err) {
 				console.warn("bad clipboard message", err);
 			}

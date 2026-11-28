@@ -68,6 +68,8 @@ pub enum InputEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipboardUpdate {
+	/// Strictly increasing host revision; authenticated under E2E encryption to prevent replay.
+	pub seq: u64,
 	pub text: String,
 }
 
@@ -172,13 +174,15 @@ mod tests {
 	#[test]
 	fn clipboard_roundtrip_and_wire_format() {
 		let update = ClipboardUpdate {
+			seq: 3,
 			text: "hello 世界".into(),
 		};
 		let bytes = update.encode();
-		// Postcard encodes a single-field String struct as varint(byte_len) || utf8.
+		// Postcard encodes ClipboardUpdate as varint(seq) || varint(byte_len) || utf8.
 		let expected_utf8 = "hello 世界".as_bytes();
-		assert_eq!(bytes[0] as usize, expected_utf8.len());
-		assert_eq!(&bytes[1..], expected_utf8);
+		assert_eq!(bytes[0], 3);
+		assert_eq!(bytes[1] as usize, expected_utf8.len());
+		assert_eq!(&bytes[2..], expected_utf8);
 		assert_eq!(ClipboardUpdate::decode(&bytes).unwrap(), update);
 
 		let input = InputEvent::Clipboard("hi".into());
@@ -188,7 +192,11 @@ mod tests {
 	#[test]
 	fn clipboard_rejects_oversize() {
 		let big = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
-		let raw_update = ClipboardUpdate { text: big.clone() }.encode();
+		let raw_update = ClipboardUpdate {
+			seq: 1,
+			text: big.clone(),
+		}
+		.encode();
 		assert!(matches!(
 			ClipboardUpdate::decode(&raw_update),
 			Err(DecodeError::ClipboardTooLarge)

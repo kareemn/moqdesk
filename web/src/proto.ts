@@ -19,6 +19,7 @@ export type InputEvent =
 	| { type: "Clipboard"; text: string };
 
 export interface ClipboardUpdate {
+	seq: number;
 	text: string;
 }
 
@@ -97,7 +98,7 @@ class Reader {
 	constructor(private buf: Uint8Array) {}
 	varint(): number {
 		let v = 0;
-		for (let shift = 0; shift < 35; shift += 7) {
+		for (let shift = 0; shift < 56; shift += 7) {
 			if (this.pos >= this.buf.length) throw new Error("truncated");
 			const b = this.buf[this.pos++];
 			v += (b & 0x7f) * 2 ** shift;
@@ -124,7 +125,9 @@ class Reader {
 
 export function decodeClipboard(buf: Uint8Array): ClipboardUpdate {
 	const r = new Reader(buf);
-	return { text: r.str() };
+	const seq = r.varint();
+	const text = r.str();
+	return { seq, text };
 }
 
 export function decodeCursor(buf: Uint8Array): CursorUpdate {
