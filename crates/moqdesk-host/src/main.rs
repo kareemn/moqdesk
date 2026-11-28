@@ -1,4 +1,5 @@
 mod capture;
+mod clipboard;
 mod clock;
 mod cursor;
 mod encode;
@@ -15,7 +16,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use moqdesk_proto::e2e::{Cipher, Sealer};
-use moqdesk_proto::{CURSOR_TRACK, DEFAULT_DESK, INPUT_TRACK, InputEvent, Ticket, VIDEO_TRACK, VIEWER_PREFIX};
+use moqdesk_proto::{
+	CLIPBOARD_TRACK, CURSOR_TRACK, DEFAULT_DESK, INPUT_TRACK, InputEvent, Ticket, VIDEO_TRACK, VIEWER_PREFIX,
+};
 
 use crate::clock::Clock;
 use crate::inject::Command;
@@ -59,6 +62,10 @@ struct Args {
 	/// Ignore input from viewers.
 	#[arg(long)]
 	view_only: bool,
+
+	/// Enable opt-in UTF-8 clipboard sync with viewers.
+	#[arg(long)]
+	clipboard: bool,
 
 	/// End-to-end encrypt video, cursor and input (default: on when publishing via a relay with input enabled).
 	#[arg(long, overrides_with = "no_e2e")]
@@ -143,6 +150,27 @@ async fn main() -> Result<()> {
 		}
 	});
 
+	let clipboard_tx = if args.clipboard {
+		let clipboard_info = moq_net::track::Info::default()
+			.with_timescale(moq_net::Timescale::MICRO)
+			.with_priority(200);
+		let clipboard_track = broadcast.create_track(CLIPBOARD_TRACK, clipboard_info)?;
+		let (clip_tx, clip_rx) = if args.view_only {
+			(None, None)
+		} else {
+			let (tx, rx) = mpsc::channel();
+			(Some(tx), Some(rx))
+		};
+		spawn_thread("clipboard", {
+			let display = display.clone();
+			let seal = seal(CLIPBOARD_TRACK);
+			move || clipboard::run(display.as_deref(), clipboard_track, clock, seal, clip_rx)
+		});
+		clip_tx
+	} else {
+		None
+	};
+
 	let input = moq_tokio::origin::spawn();
 	if !args.view_only {
 		let injector = inject::Injector::new(display.as_deref())?;
@@ -153,6 +181,7 @@ async fn main() -> Result<()> {
 			args.name.clone(),
 			cipher.clone(),
 			tx,
+			clipboard_tx,
 			keyframe.clone(),
 		));
 	}
@@ -219,8 +248,9 @@ async fn run_direct(
 	} else {
 		format!(" --name {}", sh(&args.name))
 	};
+	let clipboard_arg = if args.clipboard { " --clipboard" } else { "" };
 	println!(
-		"\nShare this ticket with viewers:\n\n  {}moqdesk-view {}{name_arg}\n",
+		"\nShare this ticket with viewers:\n\n  {}moqdesk-view {}{name_arg}{clipboard_arg}\n",
 		key_env(cipher),
 		sh(&ticket.to_string())
 	);
@@ -269,6 +299,10 @@ fn print_relay_links(args: &Args, relay: &url::Url, cipher: Option<&Cipher>) {
 	);
 	if args.relay_insecure {
 		native += " --insecure";
+	}
+	if args.clipboard {
+		native += " --clipboard";
+		params.append_pair("clipboard", "1");
 	}
 	if let Some(cipher) = cipher {
 		params.append_pair("key", &cipher.encoded_key());
@@ -323,6 +357,7 @@ async fn watch_viewers(
 	desk: String,
 	cipher: Option<Cipher>,
 	tx: mpsc::Sender<Command>,
+	clipboard: Option<mpsc::Sender<String>>,
 	keyframe: Arc<AtomicBool>,
 ) {
 	// Viewers publish under `viewer/<desk>/<id>`, so input meant for another desktop on a shared relay is ignored.
@@ -340,9 +375,10 @@ async fn watch_viewers(
 		if !active.lock().unwrap().insert(path.clone()) {
 			continue;
 		}
-		let (origin, tx, keyframe, active, cipher, counters) = (
+		let (origin, tx, clipboard, keyframe, active, cipher, counters) = (
 			origin.clone(),
 			tx.clone(),
+			clipboard.clone(),
 			keyframe.clone(),
 			active.clone(),
 			cipher.clone(),
@@ -351,7 +387,18 @@ async fn watch_viewers(
 		tokio::spawn(async move {
 			let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
 			tracing::info!(viewer = %path, "receiving input");
-			if let Err(err) = read_input(&origin, &path, id, cipher.as_ref(), &counters, &tx, &keyframe).await {
+			if let Err(err) = read_input(
+				&origin,
+				&path,
+				id,
+				cipher.as_ref(),
+				&counters,
+				&tx,
+				clipboard.as_ref(),
+				&keyframe,
+			)
+			.await
+			{
 				tracing::debug!(viewer = %path, %err, "input track ended");
 			}
 			let _ = tx.send(Command::ViewerGone(id));
@@ -360,6 +407,7 @@ async fn watch_viewers(
 	}
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn read_input(
 	origin: &moq_net::origin::Consumer,
 	path: &str,
@@ -367,6 +415,7 @@ async fn read_input(
 	cipher: Option<&Cipher>,
 	counters: &Mutex<HashMap<String, u64>>,
 	tx: &mpsc::Sender<Command>,
+	clipboard: Option<&mpsc::Sender<String>>,
 	keyframe: &AtomicBool,
 ) -> Result<()> {
 	let broadcast = origin.request_broadcast(path).await?;
@@ -420,6 +469,11 @@ async fn read_input(
 			};
 			match InputEvent::decode(&payload) {
 				Ok(InputEvent::RequestKeyframe) => keyframe.store(true, Ordering::Relaxed),
+				Ok(InputEvent::Clipboard(text)) => {
+					if let Some(clipboard) = clipboard {
+						let _ = clipboard.send(text);
+					}
+				}
 				Ok(event) => tx.send(Command::Input { viewer: id, event })?,
 				Err(err) => tracing::warn!(%err, "bad input message"),
 			}

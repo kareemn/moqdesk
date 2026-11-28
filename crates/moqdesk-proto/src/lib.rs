@@ -5,6 +5,7 @@
 //! - [`VIDEO_TRACK`]: H.264 Annex B access units in the hang legacy container.
 //!   Every group starts with an IDR frame, so a late or lagging viewer can join at any group.
 //! - [`CURSOR_TRACK`]: [`CursorUpdate`]s. Each group starts with a [`CursorUpdate::Shape`].
+//! - [`CLIPBOARD_TRACK`]: [`ClipboardUpdate`]s when the host enables `--clipboard`.
 //!
 //! Each viewer publishes a broadcast under [`VIEWER_PREFIX`] with an [`INPUT_TRACK`]
 //! carrying [`InputEvent`]s that the host replays.
@@ -21,8 +22,11 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_DESK: &str = "desk";
 pub const VIDEO_TRACK: &str = "video";
 pub const CURSOR_TRACK: &str = "cursor";
+pub const CLIPBOARD_TRACK: &str = "clipboard";
 pub const INPUT_TRACK: &str = "input";
 pub const VIEWER_PREFIX: &str = "viewer";
+/// Maximum UTF-8 byte length accepted for a single clipboard payload.
+pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 
 /// Pointer buttons, using X11 numbering.
 pub mod button {
@@ -58,6 +62,13 @@ pub enum InputEvent {
 	ReleaseAll,
 	/// Ask the host to start a new group with an IDR frame.
 	RequestKeyframe,
+	/// Set the host's UTF-8 clipboard text (ignored unless the host enabled `--clipboard`).
+	Clipboard(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardUpdate {
+	pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,8 +90,12 @@ pub enum CursorUpdate {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("invalid message: {0}")]
-pub struct DecodeError(#[from] postcard::Error);
+pub enum DecodeError {
+	#[error("invalid message: {0}")]
+	Postcard(#[from] postcard::Error),
+	#[error("clipboard payload exceeds {MAX_CLIPBOARD_BYTES} bytes")]
+	ClipboardTooLarge,
+}
 
 impl InputEvent {
 	pub fn encode(&self) -> Vec<u8> {
@@ -88,7 +103,33 @@ impl InputEvent {
 	}
 
 	pub fn decode(buf: &[u8]) -> Result<Self, DecodeError> {
-		Ok(postcard::from_bytes(buf)?)
+		if buf.len() > MAX_CLIPBOARD_BYTES + 16 {
+			return Err(DecodeError::ClipboardTooLarge);
+		}
+		let event: Self = postcard::from_bytes(buf)?;
+		if let Self::Clipboard(ref text) = event
+			&& text.len() > MAX_CLIPBOARD_BYTES
+		{
+			return Err(DecodeError::ClipboardTooLarge);
+		}
+		Ok(event)
+	}
+}
+
+impl ClipboardUpdate {
+	pub fn encode(&self) -> Vec<u8> {
+		postcard::to_stdvec(self).expect("serializing to a Vec cannot fail")
+	}
+
+	pub fn decode(buf: &[u8]) -> Result<Self, DecodeError> {
+		if buf.len() > MAX_CLIPBOARD_BYTES + 16 {
+			return Err(DecodeError::ClipboardTooLarge);
+		}
+		let update: Self = postcard::from_bytes(buf)?;
+		if update.text.len() > MAX_CLIPBOARD_BYTES {
+			return Err(DecodeError::ClipboardTooLarge);
+		}
+		Ok(update)
 	}
 }
 
@@ -121,10 +162,42 @@ mod tests {
 			},
 			InputEvent::ReleaseAll,
 			InputEvent::RequestKeyframe,
+			InputEvent::Clipboard("hello 日本語 🚀".into()),
 		];
 		for event in events {
 			assert_eq!(InputEvent::decode(&event.encode()).unwrap(), event);
 		}
+	}
+
+	#[test]
+	fn clipboard_roundtrip_and_wire_format() {
+		let update = ClipboardUpdate {
+			text: "hello 世界".into(),
+		};
+		let bytes = update.encode();
+		// Postcard encodes a single-field String struct as varint(byte_len) || utf8.
+		let expected_utf8 = "hello 世界".as_bytes();
+		assert_eq!(bytes[0] as usize, expected_utf8.len());
+		assert_eq!(&bytes[1..], expected_utf8);
+		assert_eq!(ClipboardUpdate::decode(&bytes).unwrap(), update);
+
+		let input = InputEvent::Clipboard("hi".into());
+		assert_eq!(input.encode(), vec![6, 2, b'h', b'i']);
+	}
+
+	#[test]
+	fn clipboard_rejects_oversize() {
+		let big = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
+		let raw_update = ClipboardUpdate { text: big.clone() }.encode();
+		assert!(matches!(
+			ClipboardUpdate::decode(&raw_update),
+			Err(DecodeError::ClipboardTooLarge)
+		));
+		let raw_input = InputEvent::Clipboard(big).encode();
+		assert!(matches!(
+			InputEvent::decode(&raw_input),
+			Err(DecodeError::ClipboardTooLarge)
+		));
 	}
 
 	#[test]

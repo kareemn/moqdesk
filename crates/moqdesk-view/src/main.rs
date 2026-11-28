@@ -1,3 +1,4 @@
+mod clipboard;
 mod decode;
 mod keymap;
 mod net;
@@ -52,6 +53,10 @@ struct Args {
 	/// Don't send any input.
 	#[arg(long)]
 	view_only: bool,
+
+	/// Enable opt-in UTF-8 clipboard sync with the host.
+	#[arg(long)]
+	clipboard: bool,
 
 	/// Headless: save a PNG of the remote desktop and exit.
 	#[arg(long)]
@@ -159,6 +164,7 @@ fn main() -> Result<()> {
 				fingerprint: Some(ticket.fingerprint),
 				insecure: args.insecure,
 				key: key.clone(),
+				clipboard: args.clipboard,
 			}
 		}
 		(None, Some(url)) => net::Target {
@@ -167,6 +173,7 @@ fn main() -> Result<()> {
 			fingerprint: args.fingerprint.clone(),
 			insecure: args.insecure,
 			key: key.clone(),
+			clipboard: args.clipboard,
 		},
 		(None, None) => bail!("pass a ticket from moqdesk-host, or --url for a relay"),
 	};
@@ -203,13 +210,24 @@ fn main() -> Result<()> {
 		}
 	})?;
 
+	let input = (!args.view_only).then_some(input_tx);
+	if let Some(input) = &input {
+		let _ = input.send(InputEvent::RequestKeyframe);
+	}
+	let clipboard = args.clipboard.then(|| Arc::new(clipboard::spawn(input.clone())));
+
 	runtime.spawn({
-		let (shared, wake) = (shared.clone(), wake.clone());
+		let (shared, wake, clipboard) = (shared.clone(), wake.clone(), clipboard.clone());
 		async move {
 			let updates = move |u: net::Update| match u {
 				net::Update::Cursor(update) => {
 					shared.apply_cursor(update);
 					wake(Wake::Cursor);
+				}
+				net::Update::Clipboard(text) => {
+					if let Some(clipboard) = &clipboard {
+						clipboard.set_remote(text);
+					}
 				}
 				net::Update::Status(s) => {
 					tracing::info!("{s}");
@@ -230,19 +248,19 @@ fn main() -> Result<()> {
 		}
 	});
 
-	let input = (!args.view_only).then_some(input_tx);
-	if let Some(input) = &input {
-		let _ = input.send(InputEvent::RequestKeyframe);
-	}
-
 	match event_loop {
-		None => runtime.block_on(headless_run(&args, &shared, input)),
+		None => {
+			let res = runtime.block_on(headless_run(&args, &shared, input));
+			drop(clipboard);
+			res
+		}
 		Some(event_loop) => {
 			let mut app = App::new(shared, input);
 			event_loop.run_app(&mut app)?;
 			let exit = app.exit.take();
 			// Dropping the sender finishes the input track; give it a moment to reach the host.
 			drop(app);
+			drop(clipboard);
 			runtime.block_on(async { tokio::time::sleep(Duration::from_millis(300)).await });
 			exit.map_or(Ok(()), |e| Err(anyhow::anyhow!(e)))
 		}

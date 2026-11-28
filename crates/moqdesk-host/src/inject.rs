@@ -143,7 +143,7 @@ impl Injector {
 					}
 				}
 			}
-			InputEvent::RequestKeyframe => {}
+			InputEvent::RequestKeyframe | InputEvent::Clipboard(_) => {}
 		}
 		Ok(())
 	}
