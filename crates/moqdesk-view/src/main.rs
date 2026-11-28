@@ -3,6 +3,7 @@ mod keymap;
 mod net;
 mod render;
 
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use clap::Parser;
 use moqdesk_proto::{CursorUpdate, DEFAULT_DESK, InputEvent, Ticket, button};
 use tokio::sync::mpsc::UnboundedSender;
 use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
@@ -319,6 +321,8 @@ struct App {
 	surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
 	viewport: Option<Viewport>,
 	pointer_inside: bool,
+	pointer_position: Option<PhysicalPosition<f64>>,
+	pressed_buttons: HashSet<u8>,
 	cursor_serial: u64,
 	scroll: (f64, f64),
 	status: String,
@@ -335,6 +339,8 @@ impl App {
 			surface: None,
 			viewport: None,
 			pointer_inside: false,
+			pointer_position: None,
+			pressed_buttons: HashSet::new(),
 			cursor_serial: 0,
 			scroll: (0.0, 0.0),
 			status: "connecting".into(),
@@ -492,6 +498,7 @@ impl ApplicationHandler<Wake> for App {
 				self.window.as_ref().inspect(|w| w.request_redraw());
 			}
 			WindowEvent::CursorMoved { position, .. } => {
+				self.pointer_position = Some(position);
 				if let Some(vp) = self.viewport {
 					let (x, y) = vp.remote_point(position.x, position.y);
 					self.send(InputEvent::PointerMove { x, y });
@@ -506,10 +513,22 @@ impl ApplicationHandler<Wake> for App {
 					MouseButton::Forward => button::FORWARD,
 					MouseButton::Other(_) => return,
 				};
-				self.send(InputEvent::Button {
-					button,
-					pressed: state == ElementState::Pressed,
-				});
+				match state {
+					ElementState::Pressed => {
+						if let Some((vp, position)) = self.viewport.zip(self.pointer_position)
+							&& let Some((x, y)) = vp.press_point(position.x, position.y)
+							&& self.pressed_buttons.insert(button)
+						{
+							self.send(InputEvent::PointerMove { x, y });
+							self.send(InputEvent::Button { button, pressed: true });
+						}
+					}
+					ElementState::Released => {
+						if self.pressed_buttons.remove(&button) {
+							self.send(InputEvent::Button { button, pressed: false });
+						}
+					}
+				}
 			}
 			WindowEvent::MouseWheel { delta, .. } => {
 				let (dx, dy) = match delta {
@@ -543,7 +562,10 @@ impl ApplicationHandler<Wake> for App {
 					});
 				}
 			}
-			WindowEvent::Focused(false) => self.send(InputEvent::ReleaseAll),
+			WindowEvent::Focused(false) => {
+				self.pressed_buttons.clear();
+				self.send(InputEvent::ReleaseAll);
+			}
 			_ => {}
 		}
 	}

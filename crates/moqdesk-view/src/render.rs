@@ -15,9 +15,9 @@ pub struct CursorShape {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
 	pub scale: f64,
-	pub offset_x: f64,
-	pub offset_y: f64,
 	pub remote: (usize, usize),
+	draw_origin: (usize, usize),
+	draw_size: (usize, usize),
 }
 
 impl Viewport {
@@ -25,30 +25,55 @@ impl Viewport {
 		let scale = (window.0 as f64 / remote.0 as f64).min(window.1 as f64 / remote.1 as f64);
 		let offset_x = (window.0 as f64 - remote.0 as f64 * scale) / 2.0;
 		let offset_y = (window.1 as f64 - remote.1 as f64 * scale) / 2.0;
+		let x0 = offset_x.round().max(0.0) as usize;
+		let y0 = offset_y.round().max(0.0) as usize;
+		let dw = ((remote.0 as f64 * scale).round() as usize).min(window.0 - x0);
+		let dh = ((remote.1 as f64 * scale).round() as usize).min(window.1 - y0);
 		Self {
 			scale,
-			offset_x,
-			offset_y,
 			remote,
+			draw_origin: (x0, y0),
+			draw_size: (dw, dh),
 		}
 	}
 
 	pub fn remote_point(self, x: f64, y: f64) -> (u16, u16) {
-		let rx = ((x - self.offset_x) / self.scale).clamp(0.0, (self.remote.0 - 1) as f64);
-		let ry = ((y - self.offset_y) / self.scale).clamp(0.0, (self.remote.1 - 1) as f64);
+		let (x0, y0) = self.draw_origin;
+		let (dw, dh) = self.draw_size;
+		let rx = sample_axis(x - x0 as f64, dw, self.scale, self.remote.0);
+		let ry = sample_axis(y - y0 as f64, dh, self.scale, self.remote.1);
 		(rx as u16, ry as u16)
 	}
+
+	pub fn press_point(self, x: f64, y: f64) -> Option<(u16, u16)> {
+		let (x0, y0) = self.draw_origin;
+		let (dw, dh) = self.draw_size;
+		((x0 as f64..(x0 + dw) as f64).contains(&x) && (y0 as f64..(y0 + dh) as f64).contains(&y))
+			.then(|| self.remote_point(x, y))
+	}
+}
+
+fn sample_axis(offset: f64, draw_len: usize, scale: f64, remote_len: usize) -> usize {
+	if offset < 0.0 {
+		0
+	} else if offset >= draw_len as f64 {
+		remote_len - 1
+	} else {
+		sample_pixel(offset as usize, scale, remote_len)
+	}
+}
+
+fn sample_pixel(offset: usize, scale: f64, remote_len: usize) -> usize {
+	((offset as f64 / scale) as usize).min(remote_len - 1)
 }
 
 /// Nearest-neighbour scale `image` into `out` (window-sized, 0RGB), letterboxed in black.
 pub fn blit(image: &Image, out: &mut [u32], window: (usize, usize)) -> Viewport {
-	let (ww, wh) = window;
+	let (ww, _) = window;
 	let vp = Viewport::fit(window, (image.width, image.height));
 	out.fill(0);
-	let x0 = vp.offset_x.round().max(0.0) as usize;
-	let y0 = vp.offset_y.round().max(0.0) as usize;
-	let dw = ((image.width as f64 * vp.scale).round() as usize).min(ww - x0);
-	let dh = ((image.height as f64 * vp.scale).round() as usize).min(wh - y0);
+	let (x0, y0) = vp.draw_origin;
+	let (dw, dh) = vp.draw_size;
 	if (dw, dh) == (image.width, image.height) {
 		for y in 0..dh {
 			let src = &image.pixels[y * image.width..][..dw];
@@ -56,11 +81,9 @@ pub fn blit(image: &Image, out: &mut [u32], window: (usize, usize)) -> Viewport 
 		}
 		return vp;
 	}
-	let xs: Vec<usize> = (0..dw)
-		.map(|x| ((x as f64 / vp.scale) as usize).min(image.width - 1))
-		.collect();
+	let xs: Vec<usize> = (0..dw).map(|x| sample_pixel(x, vp.scale, image.width)).collect();
 	for y in 0..dh {
-		let sy = ((y as f64 / vp.scale) as usize).min(image.height - 1);
+		let sy = sample_pixel(y, vp.scale, image.height);
 		let src = &image.pixels[sy * image.width..][..image.width];
 		let dst = &mut out[(y0 + y) * ww + x0..][..dw];
 		for (d, &sx) in dst.iter_mut().zip(&xs) {
@@ -117,10 +140,75 @@ mod tests {
 	#[test]
 	fn viewport_letterbox() {
 		let vp = Viewport::fit((200, 100), (100, 100));
-		assert_eq!((vp.scale, vp.offset_x, vp.offset_y), (1.0, 50.0, 0.0));
+		assert_eq!((vp.scale, vp.draw_origin), (1.0, (50, 0)));
 		assert_eq!(vp.remote_point(50.0, 0.0), (0, 0));
 		assert_eq!(vp.remote_point(149.0, 99.0), (99, 99));
 		assert_eq!(vp.remote_point(0.0, 500.0), (0, 99));
+	}
+
+	#[test]
+	fn press_point_matches_rendered_image() {
+		let horizontal = Viewport::fit((201, 100), (100, 100));
+		assert_eq!(horizontal.press_point(50.0, 40.0), None);
+		assert_eq!(horizontal.press_point(51.0, 40.0), Some((0, 40)));
+		assert_eq!(horizontal.press_point(150.0, 40.0), Some((99, 40)));
+		assert_eq!(horizontal.press_point(151.0, 40.0), None);
+
+		let vertical = Viewport::fit((100, 201), (100, 100));
+		assert_eq!(vertical.press_point(40.0, 50.0), None);
+		assert_eq!(vertical.press_point(40.0, 51.0), Some((40, 0)));
+		assert_eq!(vertical.press_point(40.0, 150.0), Some((40, 99)));
+		assert_eq!(vertical.press_point(40.0, 151.0), None);
+	}
+
+	#[test]
+	fn press_point_samples_the_drawn_pixels_at_fractional_offsets() {
+		for (window, remote, first, last) in [
+			((6, 2), (6, 4), (2, 0), (4, 1)),
+			((2, 6), (4, 6), (0, 2), (1, 4)),
+			((16, 2), (5, 3), (6, 0), (8, 1)),
+			((2, 16), (3, 5), (0, 6), (1, 8)),
+		] {
+			let image = Image {
+				width: remote.0,
+				height: remote.1,
+				pixels: (1..=(remote.0 * remote.1) as u32).collect(),
+			};
+			let mut out = vec![0; window.0 * window.1];
+			let vp = blit(&image, &mut out, window);
+			for (x, y) in [first, last] {
+				let (rx, ry) = vp.press_point(x as f64, y as f64).unwrap();
+				let drawn = out[y * window.0 + x];
+				assert_eq!(image.pixels[ry as usize * image.width + rx as usize], drawn);
+			}
+			for y in first.1..=last.1 {
+				for x in first.0..=last.0 {
+					let (x, y) = (x as f64, y as f64);
+					assert_eq!(vp.press_point(x, y), Some(vp.remote_point(x, y)));
+				}
+			}
+			assert_eq!(
+				vp.remote_point(window.0 as f64, window.1 as f64),
+				((remote.0 - 1) as u16, (remote.1 - 1) as u16)
+			);
+		}
+	}
+
+	#[test]
+	fn viewport_margin_reaches_remote_edge_when_downscaled() {
+		let horizontal = Viewport::fit((120, 100), (1000, 1000));
+		assert_eq!(horizontal.remote_point(9.0, 50.0), (0, 500));
+		assert_eq!(horizontal.remote_point(109.0, 50.0), (990, 500));
+		assert_eq!(horizontal.press_point(109.0, 50.0), Some((990, 500)));
+		assert_eq!(horizontal.remote_point(110.0, 50.0), (999, 500));
+		assert_eq!(horizontal.press_point(110.0, 50.0), None);
+
+		let vertical = Viewport::fit((100, 120), (1000, 1000));
+		assert_eq!(vertical.remote_point(50.0, 9.0), (500, 0));
+		assert_eq!(vertical.remote_point(50.0, 109.0), (500, 990));
+		assert_eq!(vertical.press_point(50.0, 109.0), Some((500, 990)));
+		assert_eq!(vertical.remote_point(50.0, 110.0), (500, 999));
+		assert_eq!(vertical.press_point(50.0, 110.0), None);
 	}
 
 	#[test]
