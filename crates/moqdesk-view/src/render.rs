@@ -50,9 +50,17 @@ impl Viewport {
 	pub fn press_point(self, x: f64, y: f64) -> Option<(u16, u16)> {
 		let (x0, y0) = self.draw_origin;
 		let (dw, dh) = self.draw_size;
-		((x0 as f64..(x0 + dw) as f64).contains(&x) && (y0 as f64..(y0 + dh) as f64).contains(&y))
-			.then(|| self.remote_point(x, y))
+		if !(x0 as f64..(x0 + dw) as f64).contains(&x) || !(y0 as f64..(y0 + dh) as f64).contains(&y) {
+			return None;
+		}
+		let rx = sample_pixel((x - x0 as f64) as usize, self.scale, self.remote.0);
+		let ry = sample_pixel((y - y0 as f64) as usize, self.scale, self.remote.1);
+		Some((rx as u16, ry as u16))
 	}
+}
+
+fn sample_pixel(offset: usize, scale: f64, remote_len: usize) -> usize {
+	((offset as f64 / scale) as usize).min(remote_len - 1)
 }
 
 /// Nearest-neighbour scale `image` into `out` (window-sized, 0RGB), letterboxed in black.
@@ -69,11 +77,9 @@ pub fn blit(image: &Image, out: &mut [u32], window: (usize, usize)) -> Viewport 
 		}
 		return vp;
 	}
-	let xs: Vec<usize> = (0..dw)
-		.map(|x| ((x as f64 / vp.scale) as usize).min(image.width - 1))
-		.collect();
+	let xs: Vec<usize> = (0..dw).map(|x| sample_pixel(x, vp.scale, image.width)).collect();
 	for y in 0..dh {
-		let sy = ((y as f64 / vp.scale) as usize).min(image.height - 1);
+		let sy = sample_pixel(y, vp.scale, image.height);
 		let src = &image.pixels[sy * image.width..][..image.width];
 		let dst = &mut out[(y0 + y) * ww + x0..][..dw];
 		for (d, &sx) in dst.iter_mut().zip(&xs) {
@@ -149,6 +155,29 @@ mod tests {
 		assert_eq!(vertical.press_point(40.0, 51.0), Some((40, 0)));
 		assert_eq!(vertical.press_point(40.0, 150.0), Some((40, 99)));
 		assert_eq!(vertical.press_point(40.0, 151.0), None);
+	}
+
+	#[test]
+	fn press_point_samples_the_drawn_pixels_at_fractional_offsets() {
+		for (window, remote, first, last) in [
+			((6, 2), (6, 4), (2, 0), (4, 1)),
+			((2, 6), (4, 6), (0, 2), (1, 4)),
+			((16, 2), (5, 3), (6, 0), (8, 1)),
+			((2, 16), (3, 5), (0, 6), (1, 8)),
+		] {
+			let image = Image {
+				width: remote.0,
+				height: remote.1,
+				pixels: (1..=(remote.0 * remote.1) as u32).collect(),
+			};
+			let mut out = vec![0; window.0 * window.1];
+			let vp = blit(&image, &mut out, window);
+			for (x, y) in [first, last] {
+				let (rx, ry) = vp.press_point(x as f64, y as f64).unwrap();
+				let drawn = out[y * window.0 + x];
+				assert_eq!(image.pixels[ry as usize * image.width + rx as usize], drawn);
+			}
+		}
 	}
 
 	#[test]
