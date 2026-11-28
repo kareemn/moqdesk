@@ -2100,6 +2100,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "getrandom 0.3.4",
+ "hex",
  "postcard",
  "serde",
  "thiserror 2.0.21",

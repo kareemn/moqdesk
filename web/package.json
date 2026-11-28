@@ -5,7 +5,8 @@
 	"scripts": {
 		"dev": "vite",
 		"build": "tsc --noEmit && vite build",
-		"check": "tsc --noEmit"
+		"check": "tsc --noEmit",
+		"test": "node --experimental-transform-types --test"
 	},
 	"dependencies": {
 		"@moq/net": "0.4.8"
