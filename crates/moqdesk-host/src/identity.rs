@@ -11,15 +11,23 @@ use x509_parser::{extensions::GeneralName, pem::parse_x509_pem};
 const VALIDITY: Duration = Duration::days(14);
 const RENEW_BEFORE: Duration = Duration::hours(1);
 
-pub fn default_dir(name: &str) -> Result<PathBuf> {
+pub fn default_dir(name: &str, host: &str) -> Result<PathBuf> {
 	let state = match std::env::var_os("XDG_STATE_HOME").map(PathBuf::from) {
 		Some(path) if path.is_absolute() => path,
 		_ => std::env::home_dir()
 			.context("cannot determine a state directory; pass --identity")?
 			.join(".local/state"),
 	};
-	let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
-	Ok(state.join("moqdesk").join(format!("desk-{name}")))
+	Ok(state.join("moqdesk").join(identity_subdir(name, host)))
+}
+
+fn identity_subdir(name: &str, host: &str) -> PathBuf {
+	PathBuf::from(component("desk", name)).join(component("host", host))
+}
+
+fn component(kind: &str, value: &str) -> String {
+	let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+	format!("{kind}-{encoded}")
 }
 
 pub struct Prepared {
@@ -157,6 +165,15 @@ mod tests {
 		fn drop(&mut self) {
 			let _ = fs::remove_dir_all(&self.0);
 		}
+	}
+
+	#[test]
+	fn identity_path_is_scoped_to_both_desk_and_host() {
+		let path = identity_subdir("team/desk", "127.0.0.1");
+		assert_eq!(path, Path::new("desk-team%2Fdesk/host-127.0.0.1"));
+		assert_ne!(path, identity_subdir("team/desk", "::1"));
+		assert_ne!(path, identity_subdir("other/desk", "127.0.0.1"));
+		assert_eq!(identity_subdir("..", "::1"), Path::new("desk-../host-%3A%3A1"));
 	}
 
 	#[test]

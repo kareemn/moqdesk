@@ -41,7 +41,8 @@ cargo build --release
 The ticket carries the address, a random access token (or `--token` / `MOQDESK_TOKEN`), and the SHA-256 fingerprint of the host's
 self-signed certificate. Override the advertised address with `--public-host`. Use `--view-only` on either side to disable input.
 
-Direct hosts save their certificate and private key per desk in `$XDG_STATE_HOME/moqdesk/desk-<encoded name>/`
+Direct hosts save their certificate and private key per desk and advertised host in
+`$XDG_STATE_HOME/moqdesk/desk-<encoded name>/host-<encoded host>/`
 (default state directory: `~/.local/state`). With the same address and an explicit, unchanged token, a ticket keeps working
 after a restart. Use `--identity DIR` to override the directory and restart once with `--rotate-identity` to replace the
 certificate. Rotation invalidates old tickets; share a new ticket after an explicit rotation or when startup renews a
@@ -100,7 +101,7 @@ moqdesk-view "$TICKET" --click 100,100 --type $'echo hi\n' --wait 1 --snapshot d
 | `--bitrate` | 6000000 | Target bitrate (bps) |
 | `--gop` | 5 | Seconds between forced keyframes (new MoQ groups) |
 | `--relay` | | Publish through a relay instead of serving directly |
-| `--identity DIR` | per-desk state directory | Store the direct host's certificate and private key in DIR |
+| `--identity DIR` | per-desk, per-host state directory | Store the direct host's certificate and private key in DIR |
 | `--rotate-identity` | off | Replace the direct identity on this startup |
 
 ## Protocol

@@ -81,7 +81,7 @@ struct Args {
 	#[arg(long)]
 	public_host: Option<String>,
 
-	/// Directory for the saved direct TLS identity (defaults to per-desk state).
+	/// Directory for the saved direct TLS identity (defaults to state scoped to the desk and host).
 	#[arg(long, conflicts_with = "relay")]
 	identity: Option<PathBuf>,
 
@@ -202,7 +202,7 @@ async fn run_direct(
 	let token = args.token.clone().unwrap_or_else(random_token);
 	let dir = match &args.identity {
 		Some(dir) => dir.clone(),
-		None => identity::default_dir(&args.name)?,
+		None => identity::default_dir(&args.name, &host)?,
 	};
 	let identity = identity::prepare(&dir, &host, args.rotate_identity)?;
 
