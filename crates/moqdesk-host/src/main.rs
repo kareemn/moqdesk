@@ -2,6 +2,7 @@ mod capture;
 mod clock;
 mod cursor;
 mod encode;
+mod identity;
 mod inject;
 mod video;
 
@@ -79,6 +80,14 @@ struct Args {
 	/// Host name or IP to put in the printed ticket (defaults to the primary local IP).
 	#[arg(long)]
 	public_host: Option<String>,
+
+	/// Directory for the saved direct TLS identity (defaults to state scoped to the desk and host).
+	#[arg(long, conflicts_with = "relay")]
+	identity: Option<PathBuf>,
+
+	/// Replace the saved direct TLS identity, invalidating old tickets.
+	#[arg(long, conflicts_with = "relay")]
+	rotate_identity: bool,
 
 	/// Also write the ticket to this file.
 	#[arg(long)]
@@ -191,10 +200,16 @@ async fn run_direct(
 		ip => ip.to_string(),
 	});
 	let token = args.token.clone().unwrap_or_else(random_token);
+	let dir = match &args.identity {
+		Some(dir) => dir.clone(),
+		None => identity::default_dir(&args.name, &host)?,
+	};
+	let (identity, _identity_lock) = identity::prepare(&dir, &host, args.rotate_identity)?;
 
 	let mut config = moq_tokio::listen::Config::default();
 	config.bind = Some(moq_tokio::listen::Bind::Addr(args.listen));
-	config.tls.generate = vec![host.clone(), "localhost".into()];
+	config.tls.cert = vec![identity.clone()];
+	config.tls.key = vec![identity];
 	let mut server = config.init(Default::default())?.listen().await?;
 
 	let port = server.local_addr()?.port();
@@ -225,7 +240,7 @@ async fn run_direct(
 		sh(&ticket.to_string())
 	);
 	if let Some(path) = &args.ticket_file {
-		write_private(path, &format!("{ticket}\n")).context("failed to write ticket file")?;
+		write_private(path, &format!("{ticket}\n"), false).context("failed to write ticket file")?;
 	}
 
 	while let Some(request) = server.accept().await {
@@ -428,13 +443,13 @@ async fn read_input(
 	Ok(())
 }
 
-/// The ticket is a bearer credential, so keep it readable by the owner only.
-fn write_private(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+fn write_private(path: &std::path::Path, contents: &str, exclusive: bool) -> std::io::Result<()> {
 	use std::io::Write;
 	use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 	let mut file = std::fs::OpenOptions::new()
 		.write(true)
-		.create(true)
+		.create(!exclusive)
+		.create_new(exclusive)
 		.truncate(true)
 		.mode(0o600)
 		.open(path)?;

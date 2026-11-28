@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 moqdesk-proto.workspace = true
 anyhow.workspace = true
+aws-lc-rs = "1"
 bytes.workspace = true
 clap.workspace = true
 getrandom.workspace = true
@@ -20,8 +21,11 @@ hang.workspace = true
 moq-net.workspace = true
 moq-tokio.workspace = true
 openh264.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+time = "0.3"
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 libc = "0.2"
 x11rb = { version = "0.14", features = ["shm", "xtest", "xfixes", "randr"] }
+x509-parser = "0.18"
