@@ -127,7 +127,8 @@ change the default three 20-second trials per combination, each preceded by a 3-
 
 - **Latency:** time from submitting a marked update on the host to seeing its ID in the viewer's
   X framebuffer, polled about every 5 ms. Both viewers get the same seeded probe schedule: each
-  second samples evenly across MoQDesk's 30 Hz capture interval rather than locking to one phase.
+  second spreads probes across a nominal 30 Hz capture period instead of targeting one phase.
+  The benchmark does not measure actual capture timestamps.
   The pooled percentiles include only updates seen within one second; the table separately counts
   those updates out of all generated updates.
 - **Bandwidth:** mean bidirectional veth bitrate, including protocol overhead and retransmissions
