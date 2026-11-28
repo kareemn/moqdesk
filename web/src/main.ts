@@ -19,6 +19,7 @@ import {
 interface Target {
 	url: URL;
 	name: string;
+	optInKey: string;
 	cipher?: Cipher;
 	fingerprint?: Uint8Array;
 	viewOnly: boolean;
@@ -48,20 +49,18 @@ function hexBytes(hex: string): Uint8Array {
 
 const CLIPBOARD_OPT_IN_KEY = "moqdesk_clipboard_opt_in";
 
-function hasClipboardOptIn(fragment: string): boolean {
-	const normalized = fragment.replace(/^#/, "");
-	if (!normalized) return false;
+function hasClipboardOptIn(optInKey: string): boolean {
+	if (!optInKey) return false;
 	try {
-		return sessionStorage.getItem(CLIPBOARD_OPT_IN_KEY) === normalized;
+		return sessionStorage.getItem(CLIPBOARD_OPT_IN_KEY) === optInKey;
 	} catch {
 		return false;
 	}
 }
 
-function setClipboardOptIn(fragment: string, enabled: boolean) {
-	const normalized = fragment.replace(/^#/, "");
+function setClipboardOptIn(optInKey: string, enabled: boolean) {
 	try {
-		if (enabled && normalized) sessionStorage.setItem(CLIPBOARD_OPT_IN_KEY, normalized);
+		if (enabled && optInKey) sessionStorage.setItem(CLIPBOARD_OPT_IN_KEY, optInKey);
 		else sessionStorage.removeItem(CLIPBOARD_OPT_IN_KEY);
 	} catch {
 		// Ignore storage restrictions; the header toggle remains available after connect.
@@ -71,8 +70,6 @@ function setClipboardOptIn(fragment: string, enabled: boolean) {
 async function parseTarget(fragment: string): Promise<Target | undefined> {
 	const p = new URLSearchParams(fragment.replace(/^#/, ""));
 	const viewOnly = p.get("view") === "1";
-	// Never trust clipboard opt-in from the URL fragment; require an explicit local UI action.
-	const clipboard = hasClipboardOptIn(fragment);
 	const key = p.get("key");
 	const cipher = key ? await Cipher.parse(key) : undefined;
 	const name = p.get("name") || "desk";
@@ -80,14 +77,23 @@ async function parseTarget(fragment: string): Promise<Target | undefined> {
 	// Optional certificate pin for relays with self-signed certificates (e.g. local testing).
 	const fp = p.get("fp");
 	const pin = fp ? hexBytes(fp) : undefined;
-	if (relay) return { url: new URL(relay), name, cipher, fingerprint: pin, viewOnly, clipboard };
+	if (relay) {
+		const url = new URL(relay);
+		const optInKey = `${url.href}\0${name}`;
+		// Never trust clipboard opt-in from the URL fragment; require an explicit local UI action.
+		const clipboard = hasClipboardOptIn(optInKey);
+		return { url, name, optInKey, cipher, fingerprint: pin, viewOnly, clipboard };
+	}
 	// Direct: the host's ticket moqdesk://HOST:PORT/TOKEN#FINGERPRINT.
 	const ticket = p.get("ticket");
 	if (ticket) {
 		const m = /^moqdesk:\/\/([^/]+)\/([^#]+)#([0-9a-fA-F]{64})$/.exec(ticket.trim());
 		if (!m) throw new Error("bad ticket");
 		const fingerprint = hexBytes(m[3]);
-		return { url: new URL(`https://${m[1]}/${m[2]}`), name, cipher, fingerprint, viewOnly, clipboard };
+		const url = new URL(`https://${m[1]}/${m[2]}`);
+		const optInKey = `${url.href}\0${name}`;
+		const clipboard = hasClipboardOptIn(optInKey);
+		return { url, name, optInKey, cipher, fingerprint, viewOnly, clipboard };
 	}
 	return undefined;
 }
@@ -95,7 +101,7 @@ async function parseTarget(fragment: string): Promise<Target | undefined> {
 function showForm() {
 	form.hidden = false;
 	setStatus("not connected");
-	form.onsubmit = (e) => {
+	form.onsubmit = async (e) => {
 		e.preventDefault();
 		const data = new FormData(form);
 		// Accept the shell-quoted ticket exactly as moqdesk-host prints it.
@@ -113,7 +119,8 @@ function showForm() {
 		if (link.startsWith("moqdesk://")) fragment = fields(["name", "key"], new URLSearchParams({ ticket: link }));
 		else if (link.includes("#")) fragment = link.slice(link.indexOf("#") + 1);
 		else fragment = fields(["relay", "name", "key"]);
-		setClipboardOptIn(fragment, data.get("clipboard") === "1");
+		const parsed = await parseTarget(fragment).catch(() => undefined);
+		setClipboardOptIn(parsed?.optInKey ?? "", data.get("clipboard") === "1");
 		location.hash = fragment;
 		location.reload();
 	};
@@ -512,7 +519,7 @@ function setupClipboard(
 	clipboardBtn.onclick = () => {
 		if (!available) return;
 		enabled = !enabled;
-		setClipboardOptIn(location.hash, enabled);
+		setClipboardOptIn(target.optInKey, enabled);
 		renderButton();
 		if (enabled) {
 			initialized = false;
