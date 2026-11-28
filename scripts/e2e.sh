@@ -61,6 +61,17 @@ if [[ "$(cat "$OUT" 2>/dev/null)" != "moqdesk-ok" ]]; then
 fi
 [[ -s "$WORK/snap.png" ]] || { echo "FAIL: no snapshot"; exit 1; }
 
+echo "== failed rotation leaves the running host's ticket valid"
+if XDG_STATE_HOME="$WORK/state" timeout 10 "$BIN/moqdesk-host" --display "$DISPLAY_NUM" \
+	--listen "127.0.0.1:$PORT" --public-host 127.0.0.1 --token e2e --rotate-identity \
+	--ticket-file "$WORK/failed-ticket" >"$WORK/failed-host.log" 2>&1; then
+	echo "FAIL: second host unexpectedly bound the same port"
+	exit 1
+fi
+grep -F "failed to bind UDP socket" "$WORK/failed-host.log"
+[[ ! -e "$WORK/failed-ticket" ]]
+timeout 15 "$BIN/moqdesk-view" "$(cat "$WORK/ticket")" --view-only --snapshot "$WORK/failed-rotation.png" --timeout 5
+
 echo "== original ticket still works after host restart"
 stop_host
 start_host "$WORK/restarted-ticket" "$WORK/restarted-host.log"

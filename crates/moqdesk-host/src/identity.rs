@@ -1,4 +1,4 @@
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -22,12 +22,49 @@ pub fn default_dir(name: &str) -> Result<PathBuf> {
 	Ok(state.join("moqdesk").join(format!("desk-{name}")))
 }
 
-pub fn prepare(dir: &Path, host: &str, rotate: bool) -> Result<PathBuf> {
+pub struct Prepared {
+	path: PathBuf,
+	replacement: Option<Replacement>,
+	_lock: File,
+}
+
+struct Replacement {
+	path: PathBuf,
+	reason: Option<&'static str>,
+}
+
+impl Drop for Replacement {
+	fn drop(&mut self) {
+		let _ = fs::remove_file(&self.path);
+	}
+}
+
+impl Prepared {
+	pub fn load_path(&self) -> PathBuf {
+		self.replacement
+			.as_ref()
+			.map_or(&self.path, |replacement| &replacement.path)
+			.clone()
+	}
+
+	pub fn commit(self) -> Result<PathBuf> {
+		if let Some(replacement) = &self.replacement {
+			fs::rename(&replacement.path, &self.path)
+				.with_context(|| format!("could not save direct identity to {}", self.path.display()))?;
+			if let Some(reason) = replacement.reason {
+				tracing::warn!(reason, "direct identity changed; share the new ticket");
+			}
+		}
+		Ok(self.path)
+	}
+}
+
+pub fn prepare(dir: &Path, host: &str, rotate: bool) -> Result<Prepared> {
 	prepare_at(dir, host, rotate, OffsetDateTime::now_utc())
 		.with_context(|| format!("could not prepare direct identity in {}", dir.display()))
 }
 
-fn prepare_at(dir: &Path, host: &str, rotate: bool, now: OffsetDateTime) -> Result<PathBuf> {
+fn prepare_at(dir: &Path, host: &str, rotate: bool, now: OffsetDateTime) -> Result<Prepared> {
 	DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
 	let lock = OpenOptions::new()
 		.write(true)
@@ -45,7 +82,13 @@ fn prepare_at(dir: &Path, host: &str, rotate: bool, now: OffsetDateTime) -> Resu
 			Ok(pem) => match renewal_reason(&pem, host, now)
 				.context("invalid saved certificate; pass --rotate-identity to replace it")?
 			{
-				None => return Ok(path),
+				None => {
+					return Ok(Prepared {
+						path,
+						replacement: None,
+						_lock: lock,
+					});
+				}
 				reason => reason,
 			},
 			Err(err) if err.kind() == ErrorKind::NotFound => None,
@@ -61,16 +104,16 @@ fn prepare_at(dir: &Path, host: &str, rotate: bool, now: OffsetDateTime) -> Resu
 	let pem = cert.pem() + &key.serialize_pem();
 
 	// One PEM keeps the key and certificate together across an interrupted rotation.
-	let pending = dir.join(format!(".identity-{}.pem", crate::random_token()));
-	crate::write_private(&pending, &pem, true)?;
-	if let Err(err) = fs::rename(&pending, &path) {
-		let _ = fs::remove_file(&pending);
-		return Err(err.into());
-	}
-	if let Some(reason) = reason {
-		tracing::warn!(reason, "direct identity changed; share the new ticket");
-	}
-	Ok(path)
+	let replacement = Replacement {
+		path: dir.join(format!(".identity-{}.pem", crate::random_token())),
+		reason,
+	};
+	crate::write_private(&replacement.path, &pem, true)?;
+	Ok(Prepared {
+		path,
+		replacement: Some(replacement),
+		_lock: lock,
+	})
 }
 
 fn renewal_reason(pem: &[u8], host: &str, now: OffsetDateTime) -> Result<Option<&'static str>> {
@@ -120,13 +163,19 @@ mod tests {
 	fn renews_before_expiration() {
 		let dir = State::new();
 		let now = OffsetDateTime::now_utc();
-		let path = prepare_at(&dir.0, "desk.test", false, now).unwrap();
+		let path = prepare_at(&dir.0, "desk.test", false, now).unwrap().commit().unwrap();
 		let original = fs::read(&path).unwrap();
 		assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
 
-		prepare_at(&dir.0, "desk.test", false, now + Duration::days(12)).unwrap();
+		prepare_at(&dir.0, "desk.test", false, now + Duration::days(12))
+			.unwrap()
+			.commit()
+			.unwrap();
 		assert_eq!(fs::read(&path).unwrap(), original);
-		prepare_at(&dir.0, "desk.test", false, now + Duration::days(13) - RENEW_BEFORE).unwrap();
+		prepare_at(&dir.0, "desk.test", false, now + Duration::days(13) - RENEW_BEFORE)
+			.unwrap()
+			.commit()
+			.unwrap();
 		assert_ne!(fs::read(&path).unwrap(), original);
 	}
 
@@ -134,12 +183,12 @@ mod tests {
 	fn renews_when_advertised_host_is_not_covered() {
 		let dir = State::new();
 		let now = OffsetDateTime::now_utc();
-		let path = prepare_at(&dir.0, "127.0.0.1", false, now).unwrap();
+		let path = prepare_at(&dir.0, "127.0.0.1", false, now).unwrap().commit().unwrap();
 		let original = fs::read(&path).unwrap();
 
-		prepare_at(&dir.0, "localhost", false, now).unwrap();
+		prepare_at(&dir.0, "localhost", false, now).unwrap().commit().unwrap();
 		assert_eq!(fs::read(&path).unwrap(), original);
-		prepare_at(&dir.0, "::1", false, now).unwrap();
+		prepare_at(&dir.0, "::1", false, now).unwrap().commit().unwrap();
 		let renewed = fs::read(&path).unwrap();
 		assert_ne!(renewed, original);
 		assert_eq!(renewal_reason(&renewed, "::1", now).unwrap(), None);
@@ -149,16 +198,31 @@ mod tests {
 	fn corrupt_identity_is_not_silently_replaced() {
 		let dir = State::new();
 		let now = OffsetDateTime::now_utc();
-		let path = prepare_at(&dir.0, "localhost", false, now).unwrap();
+		let path = prepare_at(&dir.0, "localhost", false, now).unwrap().commit().unwrap();
 		fs::write(&path, "invalid").unwrap();
 
-		let err = prepare(&dir.0, "localhost", false).unwrap_err();
+		let err = prepare(&dir.0, "localhost", false).err().unwrap();
 		assert!(format!("{err:#}").contains("--rotate-identity"));
 		assert_eq!(fs::read_to_string(&path).unwrap(), "invalid");
-		prepare_at(&dir.0, "localhost", true, now).unwrap();
+		prepare_at(&dir.0, "localhost", true, now).unwrap().commit().unwrap();
 		assert_eq!(
 			renewal_reason(&fs::read(path).unwrap(), "localhost", now).unwrap(),
 			None
 		);
+	}
+
+	#[test]
+	fn dropping_an_uncommitted_rotation_preserves_the_previous_identity() {
+		let dir = State::new();
+		let path = prepare(&dir.0, "localhost", false).unwrap().commit().unwrap();
+		let original = fs::read(&path).unwrap();
+		let rotation = prepare(&dir.0, "localhost", true).unwrap();
+		let pending = rotation.load_path();
+		assert_ne!(fs::read(&pending).unwrap(), original);
+		assert_eq!(fs::read(&path).unwrap(), original);
+
+		drop(rotation);
+		assert!(!pending.exists());
+		assert_eq!(fs::read(&path).unwrap(), original);
 	}
 }
