@@ -485,7 +485,8 @@ function setupClipboard(
 				lastSynced = text;
 				return;
 			}
-			if (text !== lastSynced && utf8Bytes(text) <= MAX_CLIPBOARD_BYTES) {
+			// readText() returns "" for non-text clipboard items (e.g. images); don't erase the host clipboard.
+			if (text && text !== lastSynced && utf8Bytes(text) <= MAX_CLIPBOARD_BYTES) {
 				lastSynced = text;
 				sendInput({ type: "Clipboard", text });
 			}

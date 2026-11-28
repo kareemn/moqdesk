@@ -64,6 +64,7 @@ fn run(remote_rx: mpsc::Receiver<String>, input: Option<UnboundedSender<InputEve
 
 		if let Some(input) = &input
 			&& let Ok(text) = board.get_text()
+			&& !text.is_empty()
 			&& text.len() <= MAX_CLIPBOARD_BYTES
 			&& last_synced.as_deref() != Some(text.as_str())
 		{
