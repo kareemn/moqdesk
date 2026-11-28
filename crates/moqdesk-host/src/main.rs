@@ -302,7 +302,6 @@ fn print_relay_links(args: &Args, relay: &url::Url, cipher: Option<&Cipher>) {
 	}
 	if args.clipboard {
 		native += " --clipboard";
-		params.append_pair("clipboard", "1");
 	}
 	if let Some(cipher) = cipher {
 		params.append_pair("key", &cipher.encoded_key());

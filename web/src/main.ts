@@ -46,10 +46,23 @@ function hexBytes(hex: string): Uint8Array {
 	return Uint8Array.from(hex.match(/../g)!.map((h) => parseInt(h, 16)));
 }
 
+const CLIPBOARD_OPT_IN_KEY = "moqdesk_clipboard_opt_in";
+
+function consumeClipboardOptIn(): boolean {
+	try {
+		const enabled = sessionStorage.getItem(CLIPBOARD_OPT_IN_KEY) === "1";
+		sessionStorage.removeItem(CLIPBOARD_OPT_IN_KEY);
+		return enabled;
+	} catch {
+		return false;
+	}
+}
+
 async function parseTarget(fragment: string): Promise<Target | undefined> {
 	const p = new URLSearchParams(fragment.replace(/^#/, ""));
 	const viewOnly = p.get("view") === "1";
-	const clipboard = p.get("clipboard") === "1";
+	// Never trust clipboard opt-in from the URL fragment; require an explicit local UI action.
+	const clipboard = consumeClipboardOptIn();
 	const key = p.get("key");
 	const cipher = key ? await Cipher.parse(key) : undefined;
 	const name = p.get("name") || "desk";
@@ -75,6 +88,12 @@ function showForm() {
 	form.onsubmit = (e) => {
 		e.preventDefault();
 		const data = new FormData(form);
+		try {
+			if (data.get("clipboard") === "1") sessionStorage.setItem(CLIPBOARD_OPT_IN_KEY, "1");
+			else sessionStorage.removeItem(CLIPBOARD_OPT_IN_KEY);
+		} catch {
+			// Ignore storage restrictions; the header toggle remains available after connect.
+		}
 		// Accept the shell-quoted ticket exactly as moqdesk-host prints it.
 		let link = String(data.get("link") || "").trim();
 		if (/^'.*'$/.test(link)) link = link.slice(1, -1).replaceAll("'\\''", "'");
@@ -87,12 +106,9 @@ function showForm() {
 		};
 		let fragment: string;
 		// Check tickets first: they contain a `#` before the certificate fingerprint.
-		if (link.startsWith("moqdesk://")) fragment = fields(["name", "key", "clipboard"], new URLSearchParams({ ticket: link }));
-		else if (link.includes("#")) {
-			const p = new URLSearchParams(link.slice(link.indexOf("#") + 1));
-			if (data.get("clipboard") === "1") p.set("clipboard", "1");
-			fragment = p.toString();
-		} else fragment = fields(["relay", "name", "key", "clipboard"]);
+		if (link.startsWith("moqdesk://")) fragment = fields(["name", "key"], new URLSearchParams({ ticket: link }));
+		else if (link.includes("#")) fragment = link.slice(link.indexOf("#") + 1);
+		else fragment = fields(["relay", "name", "key"]);
 		location.hash = fragment;
 		location.reload();
 	};
