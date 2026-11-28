@@ -40,10 +40,8 @@ impl Viewport {
 	pub fn remote_point(self, x: f64, y: f64) -> (u16, u16) {
 		let (x0, y0) = self.draw_origin;
 		let (dw, dh) = self.draw_size;
-		let dx = ((x - x0 as f64) as usize).min(dw.saturating_sub(1));
-		let dy = ((y - y0 as f64) as usize).min(dh.saturating_sub(1));
-		let rx = sample_pixel(dx, self.scale, self.remote.0);
-		let ry = sample_pixel(dy, self.scale, self.remote.1);
+		let rx = sample_axis(x - x0 as f64, dw, self.scale, self.remote.0);
+		let ry = sample_axis(y - y0 as f64, dh, self.scale, self.remote.1);
 		(rx as u16, ry as u16)
 	}
 
@@ -52,6 +50,16 @@ impl Viewport {
 		let (dw, dh) = self.draw_size;
 		((x0 as f64..(x0 + dw) as f64).contains(&x) && (y0 as f64..(y0 + dh) as f64).contains(&y))
 			.then(|| self.remote_point(x, y))
+	}
+}
+
+fn sample_axis(offset: f64, draw_len: usize, scale: f64, remote_len: usize) -> usize {
+	if offset < 0.0 {
+		0
+	} else if offset >= draw_len as f64 {
+		remote_len - 1
+	} else {
+		sample_pixel(offset as usize, scale, remote_len)
 	}
 }
 
@@ -181,9 +189,26 @@ mod tests {
 			}
 			assert_eq!(
 				vp.remote_point(window.0 as f64, window.1 as f64),
-				vp.remote_point(last.0 as f64, last.1 as f64)
+				((remote.0 - 1) as u16, (remote.1 - 1) as u16)
 			);
 		}
+	}
+
+	#[test]
+	fn viewport_margin_reaches_remote_edge_when_downscaled() {
+		let horizontal = Viewport::fit((120, 100), (1000, 1000));
+		assert_eq!(horizontal.remote_point(9.0, 50.0), (0, 500));
+		assert_eq!(horizontal.remote_point(109.0, 50.0), (990, 500));
+		assert_eq!(horizontal.press_point(109.0, 50.0), Some((990, 500)));
+		assert_eq!(horizontal.remote_point(110.0, 50.0), (999, 500));
+		assert_eq!(horizontal.press_point(110.0, 50.0), None);
+
+		let vertical = Viewport::fit((100, 120), (1000, 1000));
+		assert_eq!(vertical.remote_point(50.0, 9.0), (500, 0));
+		assert_eq!(vertical.remote_point(50.0, 109.0), (500, 990));
+		assert_eq!(vertical.press_point(50.0, 109.0), Some((500, 990)));
+		assert_eq!(vertical.remote_point(50.0, 110.0), (500, 999));
+		assert_eq!(vertical.press_point(50.0, 110.0), None);
 	}
 
 	#[test]
