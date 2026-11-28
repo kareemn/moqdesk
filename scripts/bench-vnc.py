@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import pwd
+import random
 import secrets
 import shutil
 import signal
@@ -24,6 +25,7 @@ from Xlib.error import DisplayConnectionError
 
 WIDTH, HEIGHT = 1280, 800
 FPS = 10
+MOQDESK_CAPTURE_FPS = 30
 WARMUP = 3
 DEADLINE = 1.0
 MARK_X, MARK_Y, CELL = 16, 16, 16
@@ -210,13 +212,23 @@ def wait_for(predicate, checks, message, seconds=15):
     raise RuntimeError(message)
 
 
+def probe_offsets(seconds):
+    rng = random.Random(0)
+    for second in range(seconds):
+        # One probe in each capture-phase bin per second; shuffle to avoid tying
+        # a phase to a particular workload update. Both viewers use this schedule.
+        for slot, phase in enumerate(rng.sample(range(FPS), FPS)):
+            yield second + slot / FPS + (phase + 0.5) / (FPS * MOQDESK_CAPTURE_FPS)
+
+
 def measure(workload, screen, checks, sample, seconds):
     frames = seconds * FPS
     warmup_frames = WARMUP * FPS
     starts, latencies = {}, []
     serial, last_seen = 1, 0
     start = time.monotonic()
-    next_frame = start
+    offsets = probe_offsets(WARMUP + seconds)
+    next_frame = start + next(offsets)
     baseline = finish = None
     while time.monotonic() < start + WARMUP + seconds + DEADLINE:
         for check in checks:
@@ -226,21 +238,23 @@ def measure(workload, screen, checks, sample, seconds):
             baseline = sample()
         if finish is None and now >= start + WARMUP + seconds:
             finish = sample()
-        if serial <= warmup_frames + frames and now >= next_frame:
+        if now >= next_frame:
             if now - next_frame >= 1 / FPS:
                 raise RuntimeError("Benchmark workload fell behind; rerun on an idle machine")
             shown = workload.show(serial)
             if serial > warmup_frames:
                 starts[serial] = shown
             serial += 1
-            next_frame = start + (serial - 1) / FPS
+            next_frame = start + next(offsets, math.inf)
         seen = read_marker(screen)
         if seen > last_seen and seen in starts:
             elapsed = time.monotonic() - starts[seen]
             if elapsed <= DEADLINE:
                 latencies.append(elapsed * 1000)
             last_seen = seen
-        time.sleep(0.005)
+        pause = min(0.005, next_frame - time.monotonic())
+        if pause > 0:
+            time.sleep(pause)
     if baseline is None or finish is None or len(starts) != frames:
         raise RuntimeError("Incomplete benchmark measurement")
     elapsed, wire, host, viewer = (end - begin for begin, end in zip(baseline, finish))
@@ -265,7 +279,7 @@ def trial(user, namespaces, binaries, protocol, port, seconds):
         if protocol == "MoQDesk":
             ticket = home / "ticket"
             host_cmd = [binaries / "moqdesk-host", "--listen", f"{HOST_IP}:{port}", "--public-host",
-                        HOST_IP, "--ticket-file", ticket]
+                        HOST_IP, "--ticket-file", ticket, "--fps", str(MOQDESK_CAPTURE_FPS)]
         else:
             host_cmd = ["X0tigervnc", "-interface", HOST_IP, "-rfbport", str(port), "-SecurityTypes=TLSNone"]
         host, check_host = endpoint(stack, user, home, auth, host_ns, host_display, host_cmd)

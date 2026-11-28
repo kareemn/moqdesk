@@ -126,8 +126,10 @@ and 1% random packet loss to each direction (50 ms added RTT). Use `--seconds` a
 change the default three 20-second trials per combination, each preceded by a 3-second warm-up.
 
 - **Latency:** time from submitting a marked update on the host to seeing its ID in the viewer's
-  X framebuffer, polled about every 5 ms. The pooled percentiles include only updates seen within
-  one second; the table separately counts those updates out of all generated updates.
+  X framebuffer, polled about every 5 ms. Both viewers get the same seeded probe schedule: each
+  second samples evenly across MoQDesk's 30 Hz capture interval rather than locking to one phase.
+  The pooled percentiles include only updates seen within one second; the table separately counts
+  those updates out of all generated updates.
 - **Bandwidth:** mean bidirectional veth bitrate, including protocol overhead and retransmissions
   that cross the link, excluding packets dropped by netem.
 - **CPU:** mean user + system CPU time for each endpoint and its Xvfb, as a percentage of one
