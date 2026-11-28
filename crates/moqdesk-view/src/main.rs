@@ -495,7 +495,6 @@ impl ApplicationHandler<Wake> for App {
 			}
 			WindowEvent::CursorLeft { .. } => {
 				self.pointer_inside = false;
-				self.pointer_position = None;
 				self.window.as_ref().inspect(|w| w.request_redraw());
 			}
 			WindowEvent::CursorMoved { position, .. } => {
