@@ -46,7 +46,7 @@ impl H264Encoder {
 
 	/// Encode one BGRX frame. Returns `None` if the encoder skipped it.
 	pub fn encode(&mut self, bgrx: &[u8], keyframe: bool) -> Result<Option<EncodedFrame>> {
-		self.yuv.read_rgb(BgraSliceU8::new(bgrx, (self.width, self.height)));
+		self.yuv.read_bgra8(BgraSliceU8::new(bgrx, (self.width, self.height)));
 		if keyframe {
 			self.encoder.force_intra_frame();
 		}
@@ -83,6 +83,25 @@ pub fn sps_profile(annexb: &[u8]) -> Option<(u8, u8, u8)> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use openh264::formats::YUVSource;
+
+	#[test]
+	fn packed_bgrx_conversion_matches_reference() {
+		let (w, h) = (66u16, 48u16);
+		let (width, height) = (usize::from(w), usize::from(h));
+		let frame: Vec<u8> = (0..width * height * 4)
+			.map(|i| ((i * 31 + i / 4 * 17) % 251) as u8)
+			.collect();
+		let mut enc = H264Encoder::new(w, h, 30.0, 1_000_000).unwrap();
+		enc.encode(&frame, true).unwrap().unwrap();
+
+		let mut reference = YUVBuffer::new(width, height);
+		reference.read_rgb(BgraSliceU8::new(&frame, (width, height)));
+		assert_eq!(enc.yuv.y(), reference.y());
+		for (converted, reference) in [(enc.yuv.u(), reference.u()), (enc.yuv.v(), reference.v())] {
+			assert!(converted.iter().zip(reference).all(|(&a, &b)| a.abs_diff(b) <= 1));
+		}
+	}
 
 	#[test]
 	fn encodes_keyframe_with_sps() {
