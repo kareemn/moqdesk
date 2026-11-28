@@ -86,8 +86,14 @@ pub fn run(
 	)?
 	.check()?;
 
-	conn.xfixes_select_selection_input(window, atoms.clipboard, SelectionEventMask::SET_SELECTION_OWNER)?
-		.check()?;
+	conn.xfixes_select_selection_input(
+		window,
+		atoms.clipboard,
+		SelectionEventMask::SET_SELECTION_OWNER
+			| SelectionEventMask::SELECTION_WINDOW_DESTROY
+			| SelectionEventMask::SELECTION_CLIENT_CLOSE,
+	)?
+	.check()?;
 
 	let mut owned_text: Option<String> = None;
 	let mut last_published: Option<String> = None;
@@ -127,7 +133,20 @@ pub fn run(
 		while let Some(event) = conn.poll_for_event()? {
 			match event {
 				Event::XfixesSelectionNotify(ev) if ev.selection == atoms.clipboard => {
-					if ev.owner != x11rb::NONE && ev.owner != window {
+					if ev.owner == x11rb::NONE {
+						incr_buf = None;
+						pending_fallback = false;
+						if last_published.as_deref().is_some_and(|s| !s.is_empty()) {
+							publish(
+								&mut track,
+								&clock,
+								seal.as_ref(),
+								&mut seq,
+								&mut last_published,
+								String::new(),
+							)?;
+						}
+					} else if ev.owner != window {
 						incr_buf = None;
 						pending_fallback = true;
 						conn.convert_selection(
