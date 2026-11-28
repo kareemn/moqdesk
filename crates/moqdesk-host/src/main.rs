@@ -204,15 +204,13 @@ async fn run_direct(
 		Some(dir) => dir.clone(),
 		None => identity::default_dir(&args.name, &host)?,
 	};
-	let identity = identity::prepare(&dir, &host, args.rotate_identity)?;
+	let (identity, _identity_lock) = identity::prepare(&dir, &host, args.rotate_identity)?;
 
 	let mut config = moq_tokio::listen::Config::default();
 	config.bind = Some(moq_tokio::listen::Bind::Addr(args.listen));
-	let load_path = identity.load_path();
-	config.tls.cert = vec![load_path.clone()];
-	config.tls.key = vec![load_path];
+	config.tls.cert = vec![identity.clone()];
+	config.tls.key = vec![identity];
 	let mut server = config.init(Default::default())?.listen().await?;
-	identity.commit()?;
 
 	let port = server.local_addr()?.port();
 	let fingerprint = server

@@ -65,10 +65,10 @@ echo "== failed rotation leaves the running host's ticket valid"
 if XDG_STATE_HOME="$WORK/state" timeout 10 "$BIN/moqdesk-host" --display "$DISPLAY_NUM" \
 	--listen "127.0.0.1:$PORT" --public-host 127.0.0.1 --token e2e --rotate-identity \
 	--ticket-file "$WORK/failed-ticket" >"$WORK/failed-host.log" 2>&1; then
-	echo "FAIL: second host unexpectedly bound the same port"
+	echo "FAIL: second host unexpectedly rotated an identity in use"
 	exit 1
 fi
-grep -F "failed to bind UDP socket" "$WORK/failed-host.log"
+grep -F "identity in use by a running host; stop it or pass --identity" "$WORK/failed-host.log"
 [[ ! -e "$WORK/failed-ticket" ]]
 timeout 15 "$BIN/moqdesk-view" "$(cat "$WORK/ticket")" --view-only --snapshot "$WORK/failed-rotation.png" --timeout 5
 
@@ -88,4 +88,8 @@ if timeout 15 "$BIN/moqdesk-view" "$(cat "$WORK/ticket")" --view-only --snapshot
 fi
 grep -F "fingerprint mismatch" "$WORK/old.log"
 timeout 15 "$BIN/moqdesk-view" "$(cat "$WORK/rotated-ticket")" --view-only --snapshot "$WORK/rotated.png" --timeout 5
+if grep -F "failed to reload server certificates" "$WORK/rotated-host.log"; then
+	echo "FAIL: certificate reload warning after successful rotation"
+	exit 1
+fi
 echo "PASS"
