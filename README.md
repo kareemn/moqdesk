@@ -108,6 +108,37 @@ scripts/e2e.sh   # needs Xvfb, xterm and xdpyinfo
 cd web && npm ci && npm run dev   # browser viewer at http://localhost:5173/#relay=…&name=…&key=…
 ```
 
+### Benchmark against TigerVNC
+
+On a Linux host with network namespaces and `sch_netem` available (preferably an idle VM), install the benchmark dependencies and run:
+
+```sh
+sudo apt-get install iproute2 ethtool util-linux procps python3-xlib xvfb xauth tigervnc-scraping-server tigervnc-viewer
+cargo build --release --locked && sudo scripts/bench-vnc.py
+```
+
+The script prints a Markdown table for the native apps: MoQDesk in direct mode with defaults, and
+TigerVNC's `X0tigervnc` + `xtigervncviewer` with full-color Tight encoding and anonymous TLS. Both
+share the same 1280×800 Xvfb workload (a synthetic scrolling event log at 10 updates/s) and render
+at 1:1. The script uses sudo for a private veth link, not the machine's normal network; the host,
+viewer, and X servers run as the invoking user. The link is clean first, then `tc netem` adds 25 ms
+and 1% random packet loss to each direction (50 ms added RTT). Use `--seconds` and `--repeats` to
+change the default three 20-second trials per combination, each preceded by a 3-second warm-up.
+
+- **Latency:** time from submitting a marked update on the host to seeing its ID in the viewer's
+  X framebuffer, polled about every 5 ms. Both viewers get the same seeded probe schedule: each
+  second spreads probes across a nominal 30 Hz capture period instead of targeting one phase.
+  The benchmark does not measure actual capture timestamps.
+  The pooled percentiles include only updates seen within one second; the table separately counts
+  those updates out of all generated updates.
+- **Bandwidth:** mean bidirectional veth bitrate, including protocol overhead and retransmissions
+  that cross the link, excluding packets dropped by netem.
+- **CPU:** mean user + system CPU time for each endpoint and its Xvfb, as a percentage of one
+  logical core. The workload driver and kernel networking outside these processes are not counted.
+
+This is not input-to-photon latency, a visual-quality comparison, or a comparison of the browser
+viewer, relays, physical machines, or other desktop workloads.
+
 ## Roadmap
 
 - Wayland (PipeWire portal) and macOS/Windows hosts
