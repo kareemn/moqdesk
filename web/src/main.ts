@@ -458,7 +458,11 @@ function setupClipboard(
 
 	const onRemoteText = (text: string) => {
 		latestRemote = text || undefined;
-		if (!enabled || !text || text === lastSynced) return;
+		if (!text) {
+			pendingWrite = undefined;
+			return;
+		}
+		if (!enabled || text === lastSynced) return;
 		pendingWrite = text;
 		void flushPendingWrite();
 	};
