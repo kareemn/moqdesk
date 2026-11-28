@@ -48,7 +48,7 @@ def setup_link(stack):
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     run("ip", "-n", host, "link", "add", LINK, "type", "veth", "peer", "name", LINK, "netns", view)
     for ns, address in ((host, HOST_IP), (view, VIEW_IP)):
-        run("ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv6.conf.all.disable_ipv6=1")
+        run("ip", "netns", "exec", ns, "sysctl", "-eqw", "net.ipv6.conf.all.disable_ipv6=1")
         run("ip", "netns", "exec", ns, "ethtool", "-K", LINK,
             "tso", "off", "gso", "off", "gro", "off", "tx-udp-segmentation", "off")
         run("ip", "-n", ns, "addr", "add", f"{address}/30", "dev", LINK)
