@@ -40,8 +40,12 @@ def run(*args, capture_output=False, **kwargs):
 def setup_link(stack):
     host, view = (f"moqdesk-{os.getpid()}-{side}" for side in ("host", "view"))
     for ns in host, view:
-        run("ip", "netns", "add", ns)
-        stack.callback(run, "ip", "netns", "del", ns)
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+        try:
+            run("ip", "netns", "add", ns)
+            stack.callback(run, "ip", "netns", "del", ns)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     run("ip", "-n", host, "link", "add", LINK, "type", "veth", "peer", "name", LINK, "netns", view)
     for ns, address in ((host, HOST_IP), (view, VIEW_IP)):
         run("ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv6.conf.all.disable_ipv6=1")
