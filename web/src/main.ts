@@ -83,9 +83,11 @@ async function parseTarget(p: URLSearchParams): Promise<Target | undefined> {
 function showForm(p: URLSearchParams) {
 	if (!form.hidden) return;
 	form.hidden = false;
+	const initialLink = p.get("ticket") ?? "";
+	const initialRelay = p.get("relay") ?? "";
 	for (const [field, value] of [
-		["link", p.get("ticket") ?? ""],
-		["relay", p.get("relay") ?? ""],
+		["link", initialLink],
+		["relay", initialRelay],
 		["name", p.get("name") || "desk"],
 		["key", p.get("key") ?? ""],
 	]) {
@@ -94,14 +96,15 @@ function showForm(p: URLSearchParams) {
 	form.onsubmit = (e) => {
 		e.preventDefault();
 		const data = new FormData(form);
-		// Accept the shell-quoted ticket exactly as moqdesk-host prints it.
+		const relay = String(data.get("relay") || "").trim();
 		let link = String(data.get("link") || "").trim();
+		if (link === initialLink.trim() && relay && relay !== initialRelay.trim()) link = "";
+		// Accept the shell-quoted ticket exactly as moqdesk-host prints it.
 		if (/^'.*'$/.test(link)) link = link.slice(1, -1).replaceAll("'\\''", "'");
 		let fragment = new URLSearchParams();
 		if (/^(https?:\/\/[^#]*)?#/i.test(link)) {
 			fragment = new URLSearchParams(link.slice(link.indexOf("#") + 1));
 		} else {
-			const relay = String(data.get("relay") || "").trim();
 			if (link) fragment.set("ticket", link);
 			else if (relay) fragment.set("relay", relay);
 			if (fragment.has("ticket") || fragment.has("relay")) {
