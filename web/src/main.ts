@@ -19,13 +19,19 @@ interface Target {
 	cipher?: Cipher;
 	fingerprint?: Uint8Array;
 	viewOnly: boolean;
+	direct: boolean;
 }
 
+class ConnectionError extends Error {}
+
+const LITE_UNROUTABLE = 0x36;
+const INVALID_TICKET = "Invalid ticket. Expected moqdesk://HOST:PORT/TOKEN#<64-hex fingerprint>.";
 const canvas = document.getElementById("screen") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d", { alpha: false })!;
 const statusEl = document.getElementById("status")!;
 const statsEl = document.getElementById("stats")!;
 const form = document.getElementById("connect") as HTMLFormElement;
+const editConnection = document.getElementById("edit-connection") as HTMLButtonElement;
 const stage = document.getElementById("stage")!;
 const remoteCursor = document.createElement("img");
 remoteCursor.id = "remote-cursor";
@@ -33,58 +39,85 @@ remoteCursor.hidden = true;
 stage.appendChild(remoteCursor);
 
 const setStatus = (s: string) => {
-	statusEl.textContent = s;
+	if (statusEl.textContent !== s) statusEl.textContent = s;
 };
 
 function hexBytes(hex: string): Uint8Array {
-	if (!/^([0-9a-fA-F]{2})+$/.test(hex)) throw new Error("bad fingerprint");
 	return Uint8Array.from(hex.match(/../g)!.map((h) => parseInt(h, 16)));
 }
 
-async function parseTarget(fragment: string): Promise<Target | undefined> {
-	const p = new URLSearchParams(fragment.replace(/^#/, ""));
-	const viewOnly = p.get("view") === "1";
-	const key = p.get("key");
-	const cipher = key ? await Cipher.parse(key) : undefined;
-	const name = p.get("name") || "desk";
-	const relay = p.get("relay");
-	// Optional certificate pin for relays with self-signed certificates (e.g. local testing).
-	const fp = p.get("fp");
-	const pin = fp ? hexBytes(fp) : undefined;
-	if (relay) return { url: new URL(relay), name, cipher, fingerprint: pin, viewOnly };
-	// Direct: the host's ticket moqdesk://HOST:PORT/TOKEN#FINGERPRINT.
-	const ticket = p.get("ticket");
-	if (ticket) {
-		const m = /^moqdesk:\/\/([^/]+)\/([^#]+)#([0-9a-fA-F]{64})$/.exec(ticket.trim());
-		if (!m) throw new Error("bad ticket");
-		const fingerprint = hexBytes(m[3]);
-		return { url: new URL(`https://${m[1]}/${m[2]}`), name, cipher, fingerprint, viewOnly };
+function parseUrl(value: string): URL | undefined {
+	try {
+		return new URL(value);
+	} catch {
+		return undefined;
 	}
-	return undefined;
 }
 
-function showForm() {
+async function parseTarget(p: URLSearchParams): Promise<Target | undefined> {
+	const relay = p.get("relay");
+	const ticket = p.get("ticket");
+	if (relay === null && ticket === null) return undefined;
+	const viewOnly = p.get("view") === "1";
+	const key = p.get("key");
+	const cipher = key ? await Cipher.parse(key).catch(() => {
+		throw new Error("Invalid key. Copy the end-to-end key from the host’s viewer link.");
+	}) : undefined;
+	const name = p.get("name") || "desk";
+	if (relay !== null) {
+		const url = parseUrl(relay);
+		if (!url) throw new Error("Invalid relay URL. Copy the full relay URL from the host’s viewer link.");
+		// Optional certificate pin for relays with self-signed certificates (e.g. local testing).
+		const fp = p.get("fp");
+		if (fp && !/^[0-9a-fA-F]{64}$/.test(fp)) throw new Error("Invalid relay fingerprint. Copy the viewer link again.");
+		return { url, name, cipher, fingerprint: fp ? hexBytes(fp) : undefined, viewOnly, direct: false };
+	}
+	// Direct: the host's ticket moqdesk://HOST:PORT/TOKEN#FINGERPRINT.
+	const m = /^moqdesk:\/\/([^/]+)\/([^#]+)#([0-9a-fA-F]{64})$/.exec(ticket?.trim() ?? "");
+	if (!m) throw new Error(INVALID_TICKET);
+	const url = parseUrl(`https://${m[1]}/${m[2]}`);
+	if (!url || url.username || url.password) throw new Error(INVALID_TICKET);
+	return { url, name, cipher, fingerprint: hexBytes(m[3]), viewOnly, direct: true };
+}
+
+function showForm(p: URLSearchParams) {
+	if (!form.hidden) return;
 	form.hidden = false;
-	setStatus("not connected");
+	const initialLink = p.get("ticket") ?? "";
+	const initialRelay = p.get("relay") ?? "";
+	for (const [field, value] of [
+		["link", initialLink],
+		["relay", initialRelay],
+		["name", p.get("name") || "desk"],
+		["key", p.get("key") ?? ""],
+	]) {
+		(form.elements.namedItem(field) as HTMLInputElement).value = value;
+	}
 	form.onsubmit = (e) => {
 		e.preventDefault();
 		const data = new FormData(form);
-		// Accept the shell-quoted ticket exactly as moqdesk-host prints it.
+		const relay = String(data.get("relay") || "").trim();
 		let link = String(data.get("link") || "").trim();
+		if (link === initialLink.trim() && relay && relay !== initialRelay.trim()) link = "";
+		// Accept the shell-quoted ticket exactly as moqdesk-host prints it.
 		if (/^'.*'$/.test(link)) link = link.slice(1, -1).replaceAll("'\\''", "'");
-		const fields = (keys: string[], p = new URLSearchParams()) => {
-			for (const k of keys) {
-				const v = String(data.get(k) || "").trim();
-				if (v) p.set(k, v);
+		let fragment = new URLSearchParams();
+		if (/^(https?:\/\/[^#]*)?#/i.test(link)) {
+			fragment = new URLSearchParams(link.slice(link.indexOf("#") + 1));
+		} else {
+			if (link) fragment.set("ticket", link);
+			else if (relay) fragment.set("relay", relay);
+			if (fragment.has("ticket") || fragment.has("relay")) {
+				for (const field of ["name", "key"]) {
+					const value = String(data.get(field) || "").trim();
+					if (value) fragment.set(field, value);
+				}
+				if (p.get("view") === "1") fragment.set("view", "1");
+				const fp = p.get("fp");
+				if (!link && fp && relay === p.get("relay")) fragment.set("fp", fp);
 			}
-			return p.toString();
-		};
-		let fragment: string;
-		// Check tickets first: they contain a `#` before the certificate fingerprint.
-		if (link.startsWith("moqdesk://")) fragment = fields(["name", "key"], new URLSearchParams({ ticket: link }));
-		else if (link.includes("#")) fragment = link.slice(link.indexOf("#") + 1);
-		else fragment = fields(["relay", "name", "key"]);
-		location.hash = fragment;
+		}
+		location.hash = fragment.toString();
 		location.reload();
 	};
 }
@@ -241,7 +274,7 @@ async function playCursor(desk: Moq.Broadcast.Consumer, target: Target) {
 	}
 }
 
-function startInput(track: Moq.Track.Producer, target: Target, id: string) {
+function startInput(track: Moq.Track.Producer, target: Target, id: string, signal: AbortSignal) {
 	const trackAad = aad(`${VIEWER_PREFIX}/${target.name}/${id}`, INPUT_TRACK);
 	let group: Moq.Group.Producer | undefined;
 	let started = 0;
@@ -250,6 +283,7 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 	const send = (ev: InputEvent) => {
 		// Encryption is async; chain sends so frames keep their order.
 		chain = chain.then(async () => {
+			if (signal.aborted) return;
 			const now = performance.now();
 			// Rotate groups so the host's bounded subscription never buffers a long history.
 			if (!group || now - started > 1000) {
@@ -259,7 +293,7 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 			}
 			let payload = encodeInput(ev);
 			if (target.cipher) payload = await target.cipher.sealInput(trackAad, ++counter, payload);
-			group.writeFrame({ payload, timestamp: Moq.Time.Timestamp.now() });
+			if (!signal.aborted) group.writeFrame({ payload, timestamp: Moq.Time.Timestamp.now() });
 		});
 	};
 
@@ -268,19 +302,19 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 	const buttons: Record<number, number> = { 0: Button.LEFT, 1: Button.MIDDLE, 2: Button.RIGHT, 3: Button.BACK, 4: Button.FORWARD };
 	canvas.addEventListener("pointermove", (e) => {
 		for (const ev of e.getCoalescedEvents?.().slice(-1) ?? [e]) send({ type: "PointerMove", ...toRemote(ev) });
-	});
+	}, { signal });
 	canvas.addEventListener("pointerdown", (e) => {
 		e.preventDefault();
 		canvas.focus();
 		canvas.setPointerCapture(e.pointerId);
 		send({ type: "PointerMove", ...toRemote(e) });
 		if (e.button in buttons) send({ type: "Button", button: buttons[e.button], pressed: true });
-	});
+	}, { signal });
 	canvas.addEventListener("pointerup", (e) => {
 		send({ type: "PointerMove", ...toRemote(e) });
 		if (e.button in buttons) send({ type: "Button", button: buttons[e.button], pressed: false });
-	});
-	canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+	}, { signal });
+	canvas.addEventListener("contextmenu", (e) => e.preventDefault(), { signal });
 
 	const scroll = { x: 0, y: 0 };
 	canvas.addEventListener(
@@ -298,7 +332,7 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 				send({ type: "Scroll", dx, dy });
 			}
 		},
-		{ passive: false },
+		{ passive: false, signal },
 	);
 
 	// Keep remote modifiers in sync with the browser's view, e.g. when Shift was pressed before focus.
@@ -333,15 +367,15 @@ function startInput(track: Moq.Track.Producer, target: Target, id: string) {
 		if (e.repeat) return;
 		send({ type: "Key", hid, pressed });
 	};
-	canvas.addEventListener("keydown", key(true));
-	canvas.addEventListener("keyup", key(false));
+	canvas.addEventListener("keydown", key(true), { signal });
+	canvas.addEventListener("keyup", key(false), { signal });
 	const releaseAll = () => {
 		held.clear();
 		send({ type: "ReleaseAll" });
 	};
-	canvas.addEventListener("blur", releaseAll);
-	window.addEventListener("blur", releaseAll);
-	window.addEventListener("pagehide", releaseAll);
+	canvas.addEventListener("blur", releaseAll, { signal });
+	window.addEventListener("blur", releaseAll, { signal });
+	window.addEventListener("pagehide", releaseAll, { signal });
 	send({ type: "RequestKeyframe" });
 }
 
@@ -368,40 +402,90 @@ async function run(target: Target) {
 		websocket: target.fingerprint ? { enabled: false } : undefined,
 	});
 	setStatus(`waiting for desktop "${target.name}"…`);
-
-	if (!target.viewOnly) {
-		const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
-		const viewer = publish.createBroadcast(Moq.Path.from(VIEWER_PREFIX, target.name, id));
-		const input = viewer.createTrack(INPUT_TRACK, { priority: 255 });
-		viewer.announce();
-		startInput(input, target, id);
-	} else {
-		canvas.classList.add("view-only");
+	const inputEvents = new AbortController();
+	const requesting = subscribe.request(Moq.Path.from(target.name));
+	const disconnected = (err: Error | null) => { throw err ?? new Error("disconnected"); };
+	let sessionClosed = false;
+	const sessionEnd = connection.closed.then((err) => {
+		sessionClosed = true;
+		return err;
+	});
+	const closed = sessionEnd.then(disconnected);
+	try {
+		if (!target.viewOnly) {
+			const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+			const viewer = publish.createBroadcast(Moq.Path.from(VIEWER_PREFIX, target.name, id));
+			const input = viewer.createTrack(INPUT_TRACK, { priority: 255 });
+			viewer.announce();
+			startInput(input, target, id, inputEvents.signal);
+		} else {
+			canvas.classList.add("view-only");
+		}
+		const desk = await Promise.race([waitForBroadcast(requesting), requesting.closed.then(disconnected), closed]);
+		await Promise.race([playVideo(desk, target), playCursor(desk, target), closed]);
+		throw new Error("disconnected");
+	} catch (err) {
+		if (
+			connection.version.startsWith("moq-lite-") && err instanceof Moq.Error.Stream &&
+			(err.code === LITE_UNROUTABLE || err.code === Moq.StreamCode.NotFound)
+		) {
+			throw new ConnectionError(`Desktop "${target.name}" is not available. Check the desktop name and make sure it is being shared.`, { cause: err });
+		}
+		// The media stream can abort before WebTransport reports the session's close code.
+		const reason = await Promise.race([sessionEnd, new Promise<void>((resolve) => setTimeout(resolve, 100))]);
+		throw reason ?? err;
+	} finally {
+		inputEvents.abort();
+		requesting.close();
+		if (!sessionClosed) connection.close();
+		publish.close();
+		subscribe.close();
 	}
-
-	const desk = await waitForBroadcast(subscribe.request(Moq.Path.from(target.name)));
-	await Promise.race([playVideo(desk, target), playCursor(desk, target), connection.closed]);
-	throw new Error("disconnected");
 }
 
 async function main() {
+	const params = new URLSearchParams(location.hash.slice(1));
+	let retry: { timer: ReturnType<typeof setTimeout>; message: string } | undefined;
+	editConnection.onclick = () => {
+		if (retry) {
+			clearTimeout(retry.timer);
+			setStatus(retry.message);
+			retry = undefined;
+		}
+		showForm(params);
+		const field = params.has("ticket") ? "link" : "relay";
+		(form.elements.namedItem(field) as HTMLInputElement).focus();
+	};
+	const showFailure = (message: string) => {
+		setStatus(message);
+		editConnection.hidden = false;
+	};
 	let target: Target | undefined;
 	try {
-		target = await parseTarget(location.hash);
+		target = await parseTarget(params);
 	} catch (err) {
-		setStatus(String(err));
+		showFailure(err instanceof Error ? err.message : "Invalid connection details. Check the viewer link.");
+		return showForm(params);
 	}
-	if (!target) return showForm();
-	if (!("VideoDecoder" in window)) return setStatus("this browser lacks WebCodecs; use Chrome, Edge or Safari 17+");
-	for (;;) {
-		try {
-			await run(target);
-		} catch (err) {
-			console.warn(err);
-			setStatus(`${err instanceof Error ? err.message : err}; reconnecting…`);
+	if (!target) {
+		setStatus("not connected");
+		return showForm(params);
+	}
+	if (!("VideoDecoder" in window)) return showFailure("this browser lacks WebCodecs; use Chrome, Edge or Safari 17+");
+	try {
+		await run(target);
+	} catch (err) {
+		console.warn(err);
+		if (err instanceof ConnectionError) return showFailure(err.message);
+		if (err instanceof Moq.Error.Session && err.code === Moq.SessionCode.Unauthorized) {
+			return showFailure(target.direct
+				? "The host rejected the access token. Ask for a fresh ticket and try again."
+				: "The relay rejected the connection credentials. Ask for a fresh viewer link and try again.");
 		}
-		await new Promise((r) => setTimeout(r, 2000));
-		location.reload();
+		const hint = target.direct ? "Check that the host is running and the ticket is current." : "Check your network and the relay URL.";
+		const message = `Connection failed. ${hint}`;
+		showFailure(`${message} Reconnecting…`);
+		retry = { timer: setTimeout(() => location.reload(), 2000), message };
 	}
 }
 
