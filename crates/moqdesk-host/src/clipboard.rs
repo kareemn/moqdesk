@@ -340,6 +340,9 @@ mod tests {
 
 	#[test]
 	fn encode_latin1_replaces_non_latin1() {
-		assert_eq!(encode_latin1("café 日本"), vec![b'c', b'a', b'f', 0xe9, b' ', b'?', b'?']);
+		assert_eq!(
+			encode_latin1("café 日本"),
+			vec![b'c', b'a', b'f', 0xe9, b' ', b'?', b'?']
+		);
 	}
 }
