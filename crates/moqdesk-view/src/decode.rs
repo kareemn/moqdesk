@@ -11,6 +11,9 @@ use openh264::formats::YUVSource;
 pub struct Packet {
 	pub group: u64,
 	pub keyframe: bool,
+	pub stamp: u128,
+	pub assembled: u128,
+	pub prepared: u128,
 	pub data: bytes::Bytes,
 }
 
@@ -20,6 +23,7 @@ pub struct Image {
 	pub width: usize,
 	pub height: usize,
 	pub pixels: Vec<u32>,
+	pub stamp: u128,
 }
 
 pub fn run(rx: mpsc::Receiver<Packet>, mut on_frame: impl FnMut(Image)) -> Result<()> {
@@ -46,12 +50,16 @@ pub fn run(rx: mpsc::Receiver<Packet>, mut on_frame: impl FnMut(Image)) -> Resul
 				}
 				current_group = Some(packet.group);
 			}
+			let started = crate::latency::now();
 			match decoder.decode(&packet.data) {
 				Ok(Some(yuv)) => {
+					let decoded = crate::latency::now();
 					let (w, h) = yuv.dimensions();
 					rgb.resize(w * h * 3, 0);
 					yuv.write_rgb8(&mut rgb);
-					latest = Some((w, h));
+					let converted = crate::latency::now();
+					eprintln!("LAT D {} {} {} {started} {decoded} {converted} {} {}", packet.stamp, packet.assembled, packet.prepared, packet.group, u8::from(packet.keyframe));
+					latest = Some((w, h, packet.stamp, converted));
 				}
 				Ok(None) => {}
 				Err(err) => {
@@ -61,14 +69,15 @@ pub fn run(rx: mpsc::Receiver<Packet>, mut on_frame: impl FnMut(Image)) -> Resul
 				}
 			}
 		}
-		if let Some((width, height)) = latest {
+		if let Some((width, height, stamp, converted)) = latest {
 			let pixels = rgb
 				.as_chunks::<3>()
 				.0
 				.iter()
 				.map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]))
 				.collect();
-			on_frame(Image { width, height, pixels });
+			eprintln!("LAT R {stamp} {converted} {}", crate::latency::now());
+			on_frame(Image { width, height, pixels, stamp });
 		}
 	}
 	Ok(())

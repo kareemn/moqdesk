@@ -1,7 +1,11 @@
 //! Screen capture of the X11 root window, using MIT-SHM when available.
 
+use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result, bail};
 use x11rb::connection::Connection;
+use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
@@ -57,6 +61,44 @@ impl Capture {
 	/// Capture size, rounded down to even dimensions for 4:2:0 video.
 	pub fn size(&self) -> (u16, u16) {
 		(self.width, self.height)
+	}
+
+	pub fn enable_damage(&self) -> Result<damage::Damage> {
+		self.conn.damage_query_version(1, 1)?.reply()?;
+		let id = self.conn.generate_id()?;
+		self.conn.damage_create(id, self.root, damage::ReportLevel::NON_EMPTY)?.check()?;
+		Ok(id)
+	}
+
+	pub fn wait_for_damage(&self, id: damage::Damage, next: Instant, earliest: Instant) -> Result<bool> {
+		let mut dirty = false;
+		loop {
+			while let Some(event) = self.conn.poll_for_event()? {
+				dirty |= matches!(event, x11rb::protocol::Event::DamageNotify(e) if e.damage == id);
+			}
+			let now = Instant::now();
+			if now >= next || dirty && now >= earliest {
+				if dirty {
+					self.conn.damage_subtract(id, 0u32, 0u32)?;
+				}
+				return Ok(now < next && dirty);
+			}
+			let deadline = if dirty { earliest.min(next) } else { next };
+			let wait = deadline.saturating_duration_since(now);
+			if dirty {
+				std::thread::sleep(wait);
+				continue;
+			}
+			let mut fd = libc::pollfd { fd: self.conn.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+			let wait_ms = wait.as_nanos().div_ceil(Duration::from_millis(1).as_nanos()) as i32;
+			let rc = unsafe { libc::poll(&mut fd, 1, wait_ms) };
+			if rc < 0 {
+				let err = std::io::Error::last_os_error();
+				if err.kind() != std::io::ErrorKind::Interrupted {
+					return Err(err.into());
+				}
+			}
+		}
 	}
 
 	/// Re-read the root window size (e.g. after a RandR change). Returns true if it changed.

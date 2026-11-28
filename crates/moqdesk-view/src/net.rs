@@ -152,12 +152,15 @@ async fn video(
 				let Some(group) = group? else { return Ok(()) };
 				let seq = group.sequence;
 				if current.as_ref().is_none_or(|(cur, _, _)| seq > *cur) {
+					eprintln!("LAT G {seq} {} {}", current.as_ref().map_or(u64::MAX, |(s, _, _)| *s), crate::latency::now());
 					current = Some((seq, group, true));
 				}
 			}
 			frame = async { current.as_mut().unwrap().1.read_frame().await }, if current.is_some() => {
+				let assembled = crate::latency::now();
 				// An error means the group expired or was aborted; wait for the next one.
 				let Ok(Some(frame)) = frame.inspect_err(|err| tracing::debug!(%err, "video group ended early")) else {
+					eprintln!("LAT E {} {}", current.as_ref().unwrap().0, assembled);
 					current = None;
 					continue;
 				};
@@ -173,7 +176,9 @@ async fn video(
 					None => frame.payload,
 				};
 				let frame = hang::container::Frame::decode(payload)?;
-				let packet = Packet { group: *seq, keyframe: std::mem::take(first), data: frame.payload };
+				let prepared = crate::latency::now();
+				let packet = Packet { group: *seq, keyframe: std::mem::take(first), stamp: frame.timestamp.as_micros(), assembled, prepared, data: frame.payload };
+				eprintln!("LAT N {} {} {assembled}", packet.stamp, packet.group);
 				if packets.send(packet).is_err() {
 					return Ok(());
 				}

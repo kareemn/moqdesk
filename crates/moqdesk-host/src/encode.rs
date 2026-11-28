@@ -18,6 +18,7 @@ pub struct EncodedFrame {
 	/// Annex B access unit.
 	pub data: Vec<u8>,
 	pub keyframe: bool,
+	pub trace: [u128; 3],
 }
 
 impl H264Encoder {
@@ -46,7 +47,9 @@ impl H264Encoder {
 
 	/// Encode one BGRX frame. Returns `None` if the encoder skipped it.
 	pub fn encode(&mut self, bgrx: &[u8], keyframe: bool) -> Result<Option<EncodedFrame>> {
+		let start = crate::latency::now();
 		self.yuv.read_bgra8(BgraSliceU8::new(bgrx, (self.width, self.height)));
+		let converted = crate::latency::now();
 		if keyframe {
 			self.encoder.force_intra_frame();
 		}
@@ -59,6 +62,7 @@ impl H264Encoder {
 		Ok(Some(EncodedFrame {
 			data,
 			keyframe: matches!(frame_type, FrameType::IDR | FrameType::I),
+			trace: [start, converted, crate::latency::now()],
 		}))
 	}
 }

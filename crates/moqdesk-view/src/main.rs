@@ -1,5 +1,6 @@
 mod decode;
 mod keymap;
+mod latency;
 mod net;
 mod render;
 
@@ -350,6 +351,7 @@ impl App {
 	}
 
 	fn redraw(&mut self) -> Result<()> {
+		let start = crate::latency::now();
 		let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
 			return Ok(());
 		};
@@ -366,13 +368,17 @@ impl App {
 		} else {
 			self.shared.composited()
 		};
+		let composited = crate::latency::now();
+		let stamp = image.as_ref().map_or(0, |img| img.stamp);
 		match image {
 			Some(image) => {
 				self.viewport = Some(render::blit(&image, &mut buffer, (w.get() as usize, h.get() as usize)))
 			}
 			None => buffer.fill(0x202020),
 		}
+		let blitted = crate::latency::now();
 		buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
+		eprintln!("LAT P {stamp} {start} {composited} {blitted} {}", crate::latency::now());
 		Ok(())
 	}
 

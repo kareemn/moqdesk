@@ -126,6 +126,7 @@ mod tests {
 	#[test]
 	fn blit_scales() {
 		let image = Image {
+			stamp: 0,
 			width: 2,
 			height: 2,
 			pixels: vec![1, 2, 3, 4],
@@ -138,6 +139,7 @@ mod tests {
 	#[test]
 	fn composite_blends_at_hotspot() {
 		let mut image = Image {
+			stamp: 0,
 			width: 3,
 			height: 1,
 			pixels: vec![0; 3],

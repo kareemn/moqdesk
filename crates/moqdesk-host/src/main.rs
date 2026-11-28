@@ -3,6 +3,7 @@ mod clock;
 mod cursor;
 mod encode;
 mod inject;
+mod latency;
 mod video;
 
 use std::collections::{HashMap, HashSet};

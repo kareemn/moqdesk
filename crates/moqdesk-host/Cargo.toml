@@ -24,4 +24,4 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 libc = "0.2"
-x11rb = { version = "0.14", features = ["shm", "xtest", "xfixes", "randr"] }
+x11rb = { version = "0.14", features = ["shm", "xtest", "xfixes", "randr", "damage"] }
