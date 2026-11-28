@@ -15,8 +15,6 @@ pub struct CursorShape {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
 	pub scale: f64,
-	pub offset_x: f64,
-	pub offset_y: f64,
 	pub remote: (usize, usize),
 	draw_origin: (usize, usize),
 	draw_size: (usize, usize),
@@ -33,8 +31,6 @@ impl Viewport {
 		let dh = ((remote.1 as f64 * scale).round() as usize).min(window.1 - y0);
 		Self {
 			scale,
-			offset_x,
-			offset_y,
 			remote,
 			draw_origin: (x0, y0),
 			draw_size: (dw, dh),
@@ -42,20 +38,20 @@ impl Viewport {
 	}
 
 	pub fn remote_point(self, x: f64, y: f64) -> (u16, u16) {
-		let rx = ((x - self.offset_x) / self.scale).clamp(0.0, (self.remote.0 - 1) as f64);
-		let ry = ((y - self.offset_y) / self.scale).clamp(0.0, (self.remote.1 - 1) as f64);
+		let (x0, y0) = self.draw_origin;
+		let (dw, dh) = self.draw_size;
+		let dx = ((x - x0 as f64) as usize).min(dw.saturating_sub(1));
+		let dy = ((y - y0 as f64) as usize).min(dh.saturating_sub(1));
+		let rx = sample_pixel(dx, self.scale, self.remote.0);
+		let ry = sample_pixel(dy, self.scale, self.remote.1);
 		(rx as u16, ry as u16)
 	}
 
 	pub fn press_point(self, x: f64, y: f64) -> Option<(u16, u16)> {
 		let (x0, y0) = self.draw_origin;
 		let (dw, dh) = self.draw_size;
-		if !(x0 as f64..(x0 + dw) as f64).contains(&x) || !(y0 as f64..(y0 + dh) as f64).contains(&y) {
-			return None;
-		}
-		let rx = sample_pixel((x - x0 as f64) as usize, self.scale, self.remote.0);
-		let ry = sample_pixel((y - y0 as f64) as usize, self.scale, self.remote.1);
-		Some((rx as u16, ry as u16))
+		((x0 as f64..(x0 + dw) as f64).contains(&x) && (y0 as f64..(y0 + dh) as f64).contains(&y))
+			.then(|| self.remote_point(x, y))
 	}
 }
 
@@ -136,7 +132,7 @@ mod tests {
 	#[test]
 	fn viewport_letterbox() {
 		let vp = Viewport::fit((200, 100), (100, 100));
-		assert_eq!((vp.scale, vp.offset_x, vp.offset_y), (1.0, 50.0, 0.0));
+		assert_eq!((vp.scale, vp.draw_origin), (1.0, (50, 0)));
 		assert_eq!(vp.remote_point(50.0, 0.0), (0, 0));
 		assert_eq!(vp.remote_point(149.0, 99.0), (99, 99));
 		assert_eq!(vp.remote_point(0.0, 500.0), (0, 99));
@@ -177,6 +173,16 @@ mod tests {
 				let drawn = out[y * window.0 + x];
 				assert_eq!(image.pixels[ry as usize * image.width + rx as usize], drawn);
 			}
+			for y in first.1..=last.1 {
+				for x in first.0..=last.0 {
+					let (x, y) = (x as f64, y as f64);
+					assert_eq!(vp.press_point(x, y), Some(vp.remote_point(x, y)));
+				}
+			}
+			assert_eq!(
+				vp.remote_point(window.0 as f64, window.1 as f64),
+				vp.remote_point(last.0 as f64, last.1 as f64)
+			);
 		}
 	}
 
