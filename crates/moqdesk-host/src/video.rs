@@ -45,7 +45,6 @@ pub fn run(
 	let mut group_start = Instant::now();
 	let (mut group_bytes, mut group_frames) = (0usize, 0usize);
 	let mut last_geometry = Instant::now();
-	let mut prev: Vec<u8> = Vec::new();
 	let mut catalog: Option<String> = None;
 	let mut next = Instant::now();
 
@@ -78,6 +77,7 @@ pub fn run(
 			|| group_start.elapsed() >= settings.gop
 			|| group_bytes >= MAX_GROUP_BYTES
 			|| group_frames >= MAX_GROUP_FRAMES;
+		let (w, h) = capture.size();
 		let frame = match capture.grab() {
 			Ok(frame) => frame,
 			// The screen can shrink between geometry checks, making the grab rectangle invalid.
@@ -92,15 +92,11 @@ pub fn run(
 		};
 		// Unchanged frames are still encoded (as tiny P-frames): players with a jitter buffer stall and
 		// show a spinner when frames stop arriving on a static desktop.
-		prev.clear();
-		prev.extend_from_slice(frame);
-
-		let (w, h) = capture.size();
 		let enc = match &mut encoder {
 			Some(enc) => enc,
 			None => encoder.insert(H264Encoder::new(w, h, settings.fps, settings.bitrate)?),
 		};
-		let Some(encoded) = enc.encode(&prev, force)? else {
+		let Some(encoded) = enc.encode(frame, force)? else {
 			continue;
 		};
 
