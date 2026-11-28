@@ -5,11 +5,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use aws_lc_rs::digest::{SHA256, digest};
 use time::{Duration, OffsetDateTime};
 use x509_parser::{extensions::GeneralName, pem::parse_x509_pem};
 
 const VALIDITY: Duration = Duration::days(14);
 const RENEW_BEFORE: Duration = Duration::hours(1);
+const MAX_COMPONENT_LEN: usize = 255;
 
 pub fn default_dir(name: &str, host: &str) -> Result<PathBuf> {
 	let state = match std::env::var_os("XDG_STATE_HOME").map(PathBuf::from) {
@@ -27,7 +29,16 @@ fn identity_subdir(name: &str, host: &str) -> PathBuf {
 
 fn component(kind: &str, value: &str) -> String {
 	let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
-	format!("{kind}-{encoded}")
+	if kind.len() + 1 + encoded.len() <= MAX_COMPONENT_LEN {
+		return format!("{kind}-{encoded}");
+	}
+	let hash: String = digest(&SHA256, value.as_bytes())
+		.as_ref()
+		.iter()
+		.map(|byte| format!("{byte:02x}"))
+		.collect();
+	// The readable form percent-encodes '~', keeping the digest namespace separate.
+	format!("{kind}-~{hash}")
 }
 
 pub struct Prepared {
@@ -174,6 +185,26 @@ mod tests {
 		assert_ne!(path, identity_subdir("team/desk", "::1"));
 		assert_ne!(path, identity_subdir("other/desk", "127.0.0.1"));
 		assert_eq!(identity_subdir("..", "::1"), Path::new("desk-../host-%3A%3A1"));
+	}
+
+	#[test]
+	fn long_encoded_paths_still_fit_the_filesystem() {
+		let dir = State::new();
+		let name = "é".repeat(100);
+		let path = identity_subdir(&name, "localhost");
+		let desk = path.parent().unwrap().to_str().unwrap();
+		assert_eq!(desk.len(), "desk-~".len() + 64);
+		assert_eq!(path, identity_subdir(&name, "localhost"));
+		assert_ne!(path, identity_subdir(&format!("{name}2"), "localhost"));
+		assert_ne!(path, identity_subdir(desk.strip_prefix("desk-").unwrap(), "localhost"));
+		assert_eq!(component("desk", &"a".repeat(250)).len(), MAX_COMPONENT_LEN);
+		assert_eq!(component("host", &"a".repeat(251)).len(), "host-~".len() + 64);
+
+		let path = prepare(&dir.0.join(path), "localhost", false)
+			.unwrap()
+			.commit()
+			.unwrap();
+		assert!(path.is_file());
 	}
 
 	#[test]

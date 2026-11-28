@@ -43,9 +43,10 @@ self-signed certificate. Override the advertised address with `--public-host`. U
 
 Direct hosts save their certificate and private key per desk and advertised host in
 `$XDG_STATE_HOME/moqdesk/desk-<encoded name>/host-<encoded host>/`
-(default state directory: `~/.local/state`). With the same address and an explicit, unchanged token, a ticket keeps working
-after a restart. Use `--identity DIR` to override the directory and restart once with `--rotate-identity` to replace the
-certificate. Rotation invalidates old tickets; share a new ticket after an explicit rotation or when startup renews a
+(default state directory: `~/.local/state`; long components use a SHA-256 digest). With the same address and an
+explicit, unchanged token, a ticket keeps working after a restart. Use `--identity DIR` to override the directory
+and restart once with `--rotate-identity` to replace the certificate.
+Rotation invalidates old tickets; share a new ticket after an explicit rotation or when startup renews a
 certificate that is close to expiring or no longer covers the advertised host. Certificates have a 14-day validity window
 for browser WebTransport pinning. When upgrading from a version that didn't save an identity, share a new ticket once.
 

@@ -2078,6 +2078,7 @@ name = "moqdesk-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "bytes",
  "clap",
  "getrandom 0.3.4",
